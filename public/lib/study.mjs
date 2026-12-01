@@ -47,9 +47,11 @@ export function cleanStudy(input = {}) {
       const t = Number(g.target);
       out.target = Number.isFinite(t) && t > 0 && t <= 100 ? Math.round(t) : null;
     }
-    if (out.date || out.target || out.level) goals[id] = out;
+    const minutes = Number(g.minutes);
+    if ([10, 15, 20, 30].includes(minutes)) out.minutes = minutes;
+    if (out.date || out.target || out.level || out.minutes) goals[id] = out;
   }
-  return { space, goals };
+  return { space, goals, autoDaily: input.autoDaily !== false };
 }
 
 const ROUND5 = (x) => Math.round(x / 5) * 5;
@@ -167,7 +169,7 @@ const TOEIC_PRACTICE = { 1: 6, 2: 10, 3: 6, 4: 6, 5: 15, 6: 8, 7: 10 };
 export function weakPractice(level, title = null) {
   const weak = weakParts(level, level?.exam === "jlpt" ? 3 : 2);
   if (!weak.length) return null;
-  const date = new Date().toLocaleDateString("ko-KR", { month: "numeric", day: "numeric" });
+  const date = `${new Date().getMonth() + 1}월 ${new Date().getDate()}일`;
   if (level.exam === "toeic")
     return {
       exam: "toeic",
@@ -185,7 +187,7 @@ export function weakPractice(level, title = null) {
 
 /** A short diagnostic set: two or three questions of every type, so the current-level card has data at once. */
 export function diagnosticSet(examId, level = "N3") {
-  const date = new Date().toLocaleDateString("ko-KR", { month: "numeric", day: "numeric" });
+  const date = `${new Date().getMonth() + 1}월 ${new Date().getDate()}일`;
   if (examId === "toeic")
     return {
       exam: "toeic",

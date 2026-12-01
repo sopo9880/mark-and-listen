@@ -2806,3 +2806,82 @@ u.ja-target {
   display: block;
   margin-bottom: 4px;
 }
+
+/* Learning route and today's set */
+.route-card {
+  border-top: 4px solid var(--space-accent);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.daily-state {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--space-soft);
+}
+.daily-state .progress {
+  flex: 1;
+  min-width: 120px;
+}
+.focus-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.focus-list > strong {
+  font-size: 13px;
+  margin-right: 4px;
+}
+.focus-item {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1.5px solid var(--space-accent);
+  font-size: 13px;
+}
+.route-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  counter-reset: step;
+}
+.route-steps li {
+  counter-increment: step;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.route-steps li::before {
+  content: counter(step) "단계";
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.route-steps li.now {
+  background: var(--space-soft);
+  box-shadow: inset 0 0 0 2px var(--space-accent);
+}
+.route-steps li.now::before {
+  content: counter(step) "단계 · 지금";
+  color: var(--space-accent);
+}
+.route-steps li.past {
+  opacity: 0.55;
+}
+.check-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}

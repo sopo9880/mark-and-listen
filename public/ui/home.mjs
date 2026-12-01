@@ -24,6 +24,7 @@ import {
   answeredToday,
 } from "../lib/study.mjs";
 import { JLPT_LEVELS } from "../lib/jlpt.mjs";
+import { partShort } from "../lib/route.mjs";
 import { scoreBars } from "./lux-bars.mjs";
 import { studyHeatmap } from "./lux-heat.mjs";
 import { visibleExams, examOf } from "../lib/exams.mjs";
@@ -45,10 +46,11 @@ const sectionPercent = (a, id) => {
 
 export async function render(page, ctx) {
   const { go } = ctx;
-  const [allEpisodes, allNotes, study] = await Promise.all([
+  const [allEpisodes, allNotes, study, routes] = await Promise.all([
     loadLibrary(),
     api("notebook").catch(() => ({ entries: [] })),
     api("study").catch(() => ({ space: "all", goals: {} })),
+    api("routes").catch(() => ({})),
   ]);
   // Exam space: the home shows one exam hall's own dashboard, or every exam side by side ("전체").
   const space =
@@ -315,11 +317,16 @@ export async function render(page, ctx) {
   const top =
     space === "all"
       ? myExams(allResults, allEpisodes, allNotes.entries, study, setSpace)
-      : levelCard(space, allResults, study, notebook.entries, episodes, { go, rerender });
+      : [
+          space === "toeic" || space === "jlpt"
+            ? routeCard(space, routes[space], episodes, study, { go, rerender })
+            : null,
+          levelCard(space, allResults, study, notebook.entries, episodes, { go, rerender }),
+        ];
   page.append(
     hero,
     spaceBar,
-    top,
+    ...[top].flat().filter(Boolean),
     stats,
     advice,
     h(
@@ -356,6 +363,129 @@ function stat(label, value, unit, href) {
     h("strong", {}, String(value), unit ? h("span", { text: unit }) : null),
   ];
   return href ? h("a", { class: "stat", href }, ...body) : h("div", { class: "stat" }, ...body);
+}
+
+const localDay = (d = new Date()) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+/** Today's set and the learning route Codex designed for this exam. */
+function routeCard(space, route, episodes, study, { go, rerender }) {
+  const today = localDay();
+  const daily = episodes.find((e) => e.config?.daily === today);
+  const minutes = study.goals?.[space]?.minutes ?? 15;
+  const build = async () => {
+    toast("Codex가 학습 루트를 설계하고 있어요. 30초~1분 정도 걸립니다.");
+    await api("route", { exam: space });
+    toast("학습 루트를 만들었어요.", "ok");
+    await rerender();
+  };
+  if (!route)
+    return card(
+      { class: "route-card space-" + space },
+      h("div", { class: "card-head" }, h("h2", {}, icon("sparkle", 18), " 나의 학습 루트")),
+      h("p", {
+        class: "muted",
+        text: "목표·시험일과 지금까지의 유형별 정답률로 Codex(가벼운 모델)가 시험일까지의 단계를 설계합니다. 그 루트대로 매일 짧은 세트를 만들어 드려요. 기록이 없으면 진단 테스트부터 보는 걸 추천해요.",
+      }),
+      h("div", { class: "row" }, button("학습 루트 만들기", build, { kind: "primary", iconName: "sparkle" })),
+    );
+  const stage = route.stages[route.current] ?? route.stages[0];
+  const partName = (p) => partShort(space, route.level, p);
+  const p = daily ? progressOf(daily) : null;
+  const done = daily ? finishedAttempts(daily)[0] : null;
+  const dailyState = !daily
+    ? h(
+        "div",
+        { class: "daily-state" },
+        h("span", { text: `오늘 세트 · 약 ${minutes}분` }),
+        button(
+          "오늘의 학습 만들기",
+          async () => {
+            const r = await api("daily", { exam: space });
+            toast("오늘의 세트를 만들었어요. 문항 생성을 시작합니다.", "ok");
+            production.start(r.episode.id).catch((err) => toastError(err));
+            go("episode/" + r.episode.id);
+          },
+          { kind: "primary", iconName: "play" },
+        ),
+      )
+    : done
+      ? h(
+          "div",
+          { class: "daily-state" },
+          chip("오늘 완료", "ok"),
+          h("span", { text: `정답률 ${percentOf(done) ?? "—"}%` }),
+          h("a", { class: "btn btn-sm", href: `#/review/${daily.id}/${done.id}`, text: "복습 보기" }),
+        )
+      : p.stage === "ready"
+        ? h(
+            "div",
+            { class: "daily-state" },
+            h("span", { text: `${daily.title} · ${p.questions}문항` }),
+            h(
+              "a",
+              { class: "btn btn-primary", href: "#/episode/" + daily.id },
+              icon("play", 16),
+              h("span", { text: "오늘의 학습 시작" }),
+            ),
+          )
+        : h(
+            "div",
+            { class: "daily-state" },
+            h("span", { text: `오늘 세트 준비 중 · ${p.percent}%` }),
+            progress(p.percent, 100),
+            h("a", { class: "btn btn-sm", href: "#/episode/" + daily.id, text: "제작 화면" }),
+          );
+  return card(
+    { class: "route-card space-" + space },
+    h(
+      "div",
+      { class: "card-head" },
+      h("h2", {}, icon("sparkle", 18), ` 오늘의 학습 · ${stage.title}`),
+      button("루트 다시 짜기", build, { small: true, iconName: "refresh" }),
+    ),
+    dailyState,
+    h(
+      "div",
+      { class: "focus-list" },
+      h("strong", { text: "이번 단계 집중" }),
+      ...stage.focus.map((f) =>
+        h(
+          "span",
+          { class: "focus-item", title: f.why },
+          h("b", { text: partName(f.part) }),
+          f.skill ? ` · ${f.skill}` : "",
+        ),
+      ),
+      chip({ easy: "쉬운 난이도", medium: "실전 난이도", hard: "어려운 난이도" }[stage.difficulty]),
+    ),
+    h(
+      "ol",
+      { class: "route-steps" },
+      ...route.stages.map((s, i) =>
+        h(
+          "li",
+          { class: [i < route.current && "past", i === route.current && "now"] },
+          h("strong", { text: s.title }),
+          h("small", {
+            class: "muted",
+            text: `${s.days}일 · ${s.focus.map((f) => partName(f.part) + (f.skill ? " " + f.skill : "")).join(", ")} · ${s.exitPercent}% 달성 시 다음`,
+          }),
+        ),
+      ),
+    ),
+    route.summary ? h("p", { class: "muted small", text: route.summary }) : null,
+    h(
+      "label",
+      { class: "check-line" },
+      h("input", {
+        type: "checkbox",
+        checked: study.autoDaily !== false,
+        onchange: (ev) => void api("study", { autoDaily: ev.target.checked }).catch(toastError),
+      }),
+      h("span", { text: "앱이 켜져 있으면(트레이 포함) 오늘 세트를 미리 만들어 두기" }),
+    ),
+  );
 }
 
 /** "전체" space: one card per exam hall with its D-day, current level and today's reviews. */
@@ -449,6 +579,13 @@ function levelCard(space, results, study, notes, episodes, { go, rerender }) {
   // Goal editor (inline).
   const editor = h("div", { class: "goal-editor", hidden: true });
   const dateInput = h("input", { class: "input", type: "date", value: goal.date ?? "" });
+  const minutesInput = h(
+    "select",
+    { class: "input" },
+    ...[10, 15, 20, 30].map((m) =>
+      h("option", { value: m, text: `${m}분`, selected: m === (goal.minutes ?? 15) }),
+    ),
+  );
   const targetInput =
     space === "jlpt"
       ? h(
@@ -467,6 +604,7 @@ function levelCard(space, results, study, notes, episodes, { go, rerender }) {
         });
   editor.append(
     h("label", { class: "field" }, h("span", { text: "시험일" }), dateInput),
+    h("label", { class: "field" }, h("span", { text: "하루 학습" }), minutesInput),
     h(
       "label",
       { class: "field" },
@@ -476,7 +614,10 @@ function levelCard(space, results, study, notes, episodes, { go, rerender }) {
     button(
       "저장",
       async () => {
-        const next = { ...study.goals, [space]: { date: dateInput.value || null } };
+        const next = {
+          ...study.goals,
+          [space]: { date: dateInput.value || null, minutes: Number(minutesInput.value) },
+        };
         if (space === "jlpt") next[space].level = targetInput.value;
         else next[space].target = Number(targetInput.value) || null;
         await api("study", { goals: next });
@@ -576,7 +717,7 @@ function levelCard(space, results, study, notes, episodes, { go, rerender }) {
           h("strong", { text: "약한 유형" }),
           ...weak.map((p) =>
             chip(
-              `${space === "toeic" ? "Part " + p.part : p.label} ${p.percent}%`,
+              `${partShort(space, lv.level, p.part)}${space === "jlpt" ? " " + p.ko : ""} ${p.percent}%`,
               p.percent < 50 ? "danger" : "warn",
             ),
           ),

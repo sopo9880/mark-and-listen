@@ -9,6 +9,7 @@ import {
   numberWords,
   firstNumberOf,
 } from "../public/lib/exams.mjs";
+import { TOEIC_SKILLS, skillRule, focusRule, skillsFor, cleanSkill } from "../public/lib/skills.mjs";
 
 const text = (v, n = 5000) => typeof v === "string" && v.trim().length > 0 && v.length <= n;
 const illustrationFor = (g) =>
@@ -133,12 +134,12 @@ function part7Types(g) {
   return [pick(P7_SINGLE)];
 }
 
-function toeicPrompt(g) {
-  return toeicLines(g).join(" ");
+function toeicPrompt(g, e) {
+  return toeicLines(g, e).join(" ");
 }
 
 /** The TOEIC prompt as separate rules, so a batch can state shared rules once and set-specific rules per set. */
-export function toeicLines(g) {
+export function toeicLines(g, e = null) {
   const image = illustrationFor(g);
   return [
     `Create original TOEIC-style Part ${g.part} material, exactly ${g.count} questions. JSON only, no tools.`,
@@ -165,6 +166,8 @@ export function toeicLines(g) {
       ? `Use this supplied illustration: ${image.imageAlt}. Visible true fact: ${image.questions[0].choices[image.questions[0].answer]}`
       : "",
     "Each turn max 1100 characters.",
+    skillRule(TOEIC_SKILLS[g.part] ?? []),
+    focusRule(e?.config?.focus?.[g.part]),
   ].filter(Boolean);
 }
 
@@ -196,7 +199,7 @@ export function groupPrompt(e, g) {
       .flatMap((x) => x.questions.map((q) => q.question.slice(0, 80)));
     return cbtPrompt(e, g, previous);
   }
-  return toeicPrompt(g);
+  return toeicPrompt(g, e);
 }
 
 function decode(raw) {
@@ -241,6 +244,7 @@ function parseQuestions(d, e, g) {
       choices: q.choices.map((c) => c.trim()),
       answer: q.answer,
       explanation: q.explanation.trim(),
+      skill: cleanSkill(q.skill, skillsFor(e.exam, g.part, partsOf(e))),
     };
   });
 }

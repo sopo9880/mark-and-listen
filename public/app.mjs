@@ -1,5 +1,5 @@
 import { h, icon, toast, toastError } from "./ui/dom.mjs";
-import { connect, onChange, production, loadConnections, state } from "./ui/api.mjs";
+import { connect, onChange, production, loadConnections, state, api } from "./ui/api.mjs";
 import * as home from "./ui/home.mjs";
 import * as halls from "./ui/halls.mjs";
 import * as library from "./ui/library.mjs";
@@ -148,6 +148,25 @@ onChange((what) => {
   if (what === "production") renderJob();
   if (what === "connections") renderConnections();
 });
+async function prepareDaily() {
+  try {
+    if (production.running) return;
+    const [routes, study] = await Promise.all([api("routes"), api("study")]);
+    if (study.autoDaily === false) return;
+    for (const exam of Object.keys(routes)) {
+      const r = await api("daily", { exam });
+      const e = r.episode;
+      const unfinished = e.groups.some((g) => g.status !== "ready" && g.status !== "failed");
+      if ((r.created || unfinished) && !production.running) {
+        await production.start(e.id).catch(() => {});
+        return; // one set at a time; the next check picks up the other exam
+      }
+    }
+  } catch {
+    // Codex/Live not connected yet, or offline: try again at the next check.
+  }
+}
+
 window.addEventListener("hashchange", route);
 window.addEventListener("unhandledrejection", (e) => toastError(e.reason));
 window.addEventListener("error", (e) => toastError(e.error ?? e.message));
@@ -162,6 +181,11 @@ try {
   // The server checks connections by itself (start-up, key changes, every 10 minutes); keep the sidebar current.
   loadConnections().catch(() => {});
   setInterval(() => loadConnections().catch(() => {}), 15000);
+  // While the app runs (also hidden in the tray), today's set of each learning route is prepared ahead.
+  if (!session.smoke) {
+    setTimeout(() => void prepareDaily(), 20000);
+    setInterval(() => void prepareDaily(), 30 * 60000);
+  }
   if (session.smoke)
     await (await import("./ui/api.mjs")).api("smoke", { uiReady: !!main.querySelector(".hero h1") });
 } catch (error) {

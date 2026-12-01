@@ -2,6 +2,7 @@
 // strict parsing into questions + narration segments, and the independent solver prompt used for the answer check.
 import { partsOf, sectionOf, firstNumberOf } from "../public/lib/exams.mjs";
 import { JLPT_KINDS, spokenDirections, plainJa, rubyParts } from "../public/lib/jlpt.mjs";
+import { JLPT_SKILLS, skillRule, focusRule, cleanSkill } from "../public/lib/skills.mjs";
 
 // Solver view: readings dropped, underlined targets kept as __…__.
 const marked = (s) =>
@@ -120,6 +121,7 @@ export function jlptPrompt(e, g, pictures = []) {
         : `Schema: {"items":[{"situation":"…","question":"…",${g.kind === "utterance" ? '"speaker":"F",' : '"turns":[{"speaker":"F","text":"…"}],'}"choices":["…"],"answer":0,"explanation":"…"}]}`,
     );
   }
+  rules.push(skillRule(JLPT_SKILLS[g.kind] ?? []), focusRule(e.config?.focus?.[g.part]));
   return rules.filter(Boolean).join(" ");
 }
 
@@ -185,6 +187,7 @@ export function parseJlptGroup(raw, g, e, pictures = []) {
         choices: q.choices.map((c) => c.trim()),
         answer: q.answer,
         explanation: q.explanation.trim(),
+        skill: cleanSkill(q.skill, JLPT_SKILLS[g.kind] ?? []),
       };
     });
     return { ...base, questions, passages, segments: [] };
@@ -251,6 +254,7 @@ export function parseJlptGroup(raw, g, e, pictures = []) {
       choices: it.choices.map((c) => c.trim()),
       answer: it.answer,
       explanation: it.explanation.trim(),
+      skill: cleanSkill(it.skill, JLPT_SKILLS[g.kind] ?? []),
       script,
       ...(picture ? { image: { sha256: picture.sha256, kind: picture.kind } } : {}),
     };

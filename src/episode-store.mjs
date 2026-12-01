@@ -22,6 +22,7 @@ import {
   skipAudio,
 } from "../public/lib/attempt.mjs";
 import { scoreAttempt } from "../public/lib/scoring.mjs";
+import { cleanFocus, isDay } from "../public/lib/route.mjs";
 
 import { levelWav } from "./audio-level.mjs";
 
@@ -107,6 +108,12 @@ export class EpisodeStore {
       groups = blueprint(exam, counts);
       cfg = {};
       if (fixed === true && groups.some((g) => g.part > 4)) throw Error("고정 대본 검증은 LC만 지원합니다.");
+    }
+    // A daily set from the learning route carries its generation focus and its day.
+    if (exam !== "cbt") {
+      const focus = cleanFocus(config?.focus);
+      if (focus) cfg.focus = focus;
+      if (isDay(config?.daily)) cfg.daily = config.daily;
     }
     return this.write({
       id: randomUUID(),

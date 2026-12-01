@@ -44,7 +44,16 @@ import { listLiveModels, listTextModels, credentials } from "./live-models.mjs";
 import { wavFromPcm } from "./gemini-live.mjs";
 import { createGeminiLivePool } from "./gemini-live-pool.mjs";
 import { auditionWithOpenAILive } from "./openai-live.mjs";
-import { nextReview, cleanStudy } from "../public/lib/study.mjs";
+import { nextReview, cleanStudy, daysUntil } from "../public/lib/study.mjs";
+import {
+  validateRoute,
+  advanceRoute,
+  dailyPlan,
+  skillStats,
+  trapsFrom,
+  isDay,
+} from "../public/lib/route.mjs";
+import { routePrompt, parseRouteJson } from "./route.mjs";
 import { askPrompt, parseAsk } from "./ask.mjs";
 export const VERSION = APP_VERSION;
 const PUBLIC = fileURLToPath(new URL("../public/", import.meta.url));
@@ -201,6 +210,34 @@ export async function buildServer({
   const store = await new EpisodeStore(join(root, "episodes")).init();
   const photos = new PhotoLibrary(photoRoot);
   const jlptImages = new PhotoLibrary(jlptRoot);
+  /** New episode with its bundled pictures (TOEIC Part 1 photos, JLPT illustrations) and direction clips. */
+  async function createEpisode(b) {
+    let picks = null;
+    const wantsPhotos = (b.exam ?? "toeic") === "toeic" && Number(b.counts?.[1]) > 0;
+    if (wantsPhotos && b.fixed !== true) {
+      const chosen = await photos.pick(Number(b.counts[1]), await photoUsage());
+      picks = await Promise.all(
+        chosen.map(async (p) => ({ name: p.name, bytes: await photos.read(p.sha256) })),
+      );
+    }
+    const e = await store.create(b);
+    if (e.exam === "jlpt" && e.groups.some((g) => g.pictureItems)) {
+      try {
+        await store.write(await assignJlptPictures(e));
+      } catch (err) {
+        await store.remove(e.id);
+        throw err;
+      }
+    }
+    if (e.exam === "toeic" && e.groups.some((g) => isAudioGroup(e, g))) {
+      const snapshot = await directions.snapshot();
+      if (snapshot) {
+        e.directions = snapshot;
+        await store.write(e);
+      }
+    }
+    return picks ? await attachLibraryPhotos(store, e, picks) : e;
+  }
   const jlptUsage = async () => {
     const usage = new Map();
     for (const e of await store.list())
@@ -295,7 +332,41 @@ export async function buildServer({
     await writeFile(file + ".tmp", JSON.stringify(data), { mode: 0o600 });
     await rename(file + ".tmp", file);
   };
-  let askBusy = false;
+  let askBusy = false,
+    routeBusy = false;
+  const routesFile = join(root, "routes.json");
+  const readRoutes = async () => {
+    try {
+      const data = JSON.parse(await readFile(routesFile, "utf8"));
+      return data && typeof data === "object" ? data : {};
+    } catch {
+      return {};
+    }
+  };
+  const finishedResults = async () =>
+    (await store.list()).flatMap((e) =>
+      e.attempts
+        .map((a) => advanceAttempt(a))
+        .filter((a) => a.phase === "done")
+        .map((a) => ({ e, a })),
+    );
+  const localDay = (d = new Date()) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  /** Routes with stage progress applied (saved when a stage advanced). */
+  const currentRoutes = async () => {
+    const routes = await readRoutes();
+    const results = await finishedResults();
+    let changed = false;
+    for (const [k, r] of Object.entries(routes)) {
+      const next = advanceRoute(r, results);
+      if (next !== r) {
+        routes[k] = next;
+        changed = true;
+      }
+    }
+    if (changed) await writeJson(routesFile, routes);
+    return routes;
+  };
   const readNotebook = async () => {
     try {
       const data = JSON.parse(await readFile(notebookFile, "utf8"));
@@ -534,6 +605,10 @@ export async function buildServer({
           return { ...n, stage: r.stage, due: r.due, last: r.last, mastered: n.mastered || r.mastered };
         });
         send(res, { entries });
+        return;
+      }
+      if (req.method === "GET" && path === "/api/routes") {
+        send(res, await currentRoutes());
         return;
       }
       if (req.method === "GET" && path === "/api/study") {
@@ -856,32 +931,85 @@ export async function buildServer({
           return;
         }
         if (path === "/api/episodes") {
-          let picks = null;
-          const wantsPhotos = (b.exam ?? "toeic") === "toeic" && Number(b.counts?.[1]) > 0;
           try {
-            if (wantsPhotos && b.fixed !== true) {
-              const chosen = await photos.pick(Number(b.counts[1]), await photoUsage());
-              picks = await Promise.all(
-                chosen.map(async (p) => ({ name: p.name, bytes: await photos.read(p.sha256) })),
-              );
-            }
-            const e = await store.create(b);
-            if (e.exam === "jlpt" && e.groups.some((g) => g.pictureItems)) {
-              try {
-                await store.write(await assignJlptPictures(e));
-              } catch (err) {
-                await store.remove(e.id);
-                throw err;
-              }
-            }
-            if (e.exam === "toeic" && e.groups.some((g) => isAudioGroup(e, g))) {
-              const snapshot = await directions.snapshot();
-              if (snapshot) {
-                e.directions = snapshot;
-                await store.write(e);
-              }
-            }
-            send(res, picks ? await attachLibraryPhotos(store, e, picks) : e);
+            send(res, await createEpisode(b));
+          } catch (e) {
+            throw fail(400, e.message);
+          }
+          return;
+        }
+        if (path === "/api/route") {
+          // Codex (light model) designs the learning route toward the goal; validated before it is saved.
+          if (routeBusy) throw fail(409, "학습 루트를 만드는 중입니다.");
+          const exam = b.exam;
+          if (exam !== "toeic" && exam !== "jlpt")
+            throw fail(400, "학습 루트는 TOEIC·JLPT에서 만들 수 있습니다.");
+          const study = await readStudy();
+          const goal = study.goals[exam] ?? {};
+          const results = await finishedResults();
+          const level =
+            exam === "jlpt"
+              ? (goal.level ??
+                results
+                  .filter((r) => r.e.exam === "jlpt")
+                  .sort((x, y) => y.a.submittedAt - x.a.submittedAt)[0]?.e.config?.level ??
+                "N3")
+              : null;
+          const routes = await readRoutes();
+          routeBusy = true;
+          try {
+            log("info", `학습 루트 설계 ${exam}${level ? " " + level : ""}`);
+            const raw = await codexCall({
+              task: "학습 루트",
+              prompt: routePrompt({
+                exam,
+                level,
+                goal,
+                daysLeft: daysUntil(goal.date),
+                minutes: goal.minutes ?? 15,
+                stats: skillStats(results, exam, level),
+                previous: routes[exam]?.level === level ? routes[exam] : null,
+              }),
+              light: true,
+              signal: AbortSignal.timeout(240000),
+            });
+            const route = {
+              ...validateRoute(parseRouteJson(raw), exam, level),
+              model: settings.lightModel || settings.textModel || "codex",
+            };
+            routes[exam] = route;
+            await writeJson(routesFile, routes);
+            log("ok", `학습 루트 ${route.stages.length}단계 저장`);
+            send(res, route);
+          } catch (err) {
+            log("error", `학습 루트 실패: ${errText(err)}`);
+            throw fail(err.status || 502, err.message || "학습 루트를 만들지 못했습니다.");
+          } finally {
+            routeBusy = false;
+          }
+          return;
+        }
+        if (path === "/api/daily") {
+          // Today's short set from the route's current stage: made once a day, reused when asked again.
+          const exam = b.exam;
+          const routes = await currentRoutes();
+          const route = routes[exam];
+          if (!route) throw fail(409, "먼저 학습 루트를 만드세요.");
+          const today = isDay(b.day) ? b.day : localDay();
+          const existing = (await store.list()).find((e) => e.exam === exam && e.config?.daily === today);
+          if (existing) {
+            send(res, { episode: existing, created: false });
+            return;
+          }
+          const study = await readStudy();
+          const results = await finishedResults();
+          const body = dailyPlan(route, {
+            minutes: study.goals[exam]?.minutes ?? 15,
+            traps: trapsFrom(skillStats(results, exam, route.level)),
+          });
+          body.config.daily = today;
+          try {
+            send(res, { episode: await createEpisode(body), created: true });
           } catch (e) {
             throw fail(400, e.message);
           }
@@ -1106,7 +1234,13 @@ export async function buildServer({
               try {
                 log("info", `문항 생성 ${label}: ${batch.map((x) => x.id).join(", ")}`);
                 const made = parseBatch(
-                  await codexCall({ e, task: `생성 · ${label}`, prompt: batchPrompt(batch), light, signal }),
+                  await codexCall({
+                    e,
+                    task: `생성 · ${label}`,
+                    prompt: batchPrompt(batch, e),
+                    light,
+                    signal,
+                  }),
                   batch,
                   e,
                 );

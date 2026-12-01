@@ -52,7 +52,7 @@ test("goals and D-day", () => {
       space: "jlpt",
       goals: { toeic: { target: 853, date: "2027-01-10" }, jlpt: { level: "N9" }, nope: { target: 1 } },
     }),
-    { space: "jlpt", goals: { toeic: { date: "2027-01-10", target: 855 } } },
+    { space: "jlpt", goals: { toeic: { date: "2027-01-10", target: 855 } }, autoDaily: true },
   );
   assert.equal(cleanStudy({ space: "x" }).space, "all");
 });
@@ -175,12 +175,13 @@ test("server: study profile, review schedule in the notebook, and asking Codex a
   };
   const get = async (path) => (await fetch(base + "/api/" + path)).json();
 
-  assert.deepEqual(await get("study"), { space: "all", goals: {} });
+  assert.deepEqual(await get("study"), { space: "all", goals: {}, autoDaily: true });
   await post("study", { space: "toeic" });
   await post("study", { goals: { toeic: { target: 850, date: "2027-01-10" } } });
   assert.deepEqual(await get("study"), {
     space: "toeic",
     goals: { toeic: { date: "2027-01-10", target: 850 } },
+    autoDaily: true,
   });
 
   const { data: e } = await post("episodes", { exam: "toeic", counts: { 5: 1 } });

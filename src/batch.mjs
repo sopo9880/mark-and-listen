@@ -30,9 +30,9 @@ const decode = (raw) => {
   return JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
 };
 
-export function batchPrompt(groups) {
-  if (groups.length === 1) return toeicLines(groups[0]).join(" ");
-  const lines = groups.map((g) => toeicLines(g));
+export function batchPrompt(groups, e = null) {
+  if (groups.length === 1) return toeicLines(groups[0], e).join(" ");
+  const lines = groups.map((g) => toeicLines(g, e));
   const common = lines[0].filter((l) => lines.every((x) => x.includes(l)));
   return [
     `Create ${groups.length} independent, original TOEIC-style sets in one answer. JSON only, no tools: {"sets":[set1, set2, …]} with exactly ${groups.length} set objects in the order listed below.`,
