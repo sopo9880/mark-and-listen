@@ -1,5 +1,29 @@
-import { h, icon, card, chip, progress, empty, fmtDate, fmtClock } from "./dom.mjs";
-import { api, loadLibrary } from "./api.mjs";
+import {
+  h,
+  icon,
+  card,
+  chip,
+  progress,
+  empty,
+  fmtDate,
+  fmtClock,
+  button,
+  toast,
+  toastError,
+  segmented,
+} from "./dom.mjs";
+import { api, loadLibrary, production } from "./api.mjs";
+import {
+  currentLevel,
+  weakParts,
+  weakPractice,
+  diagnosticSet,
+  daysUntil,
+  ddayLabel,
+  isDue,
+  answeredToday,
+} from "../lib/study.mjs";
+import { JLPT_LEVELS } from "../lib/jlpt.mjs";
 import { scoreBars } from "./lux-bars.mjs";
 import { studyHeatmap } from "./lux-heat.mjs";
 import { visibleExams, examOf } from "../lib/exams.mjs";
@@ -19,11 +43,36 @@ const sectionPercent = (a, id) => {
   return s?.total ? Math.round((s.correct / s.total) * 1000) / 10 : null;
 };
 
-export async function render(page, { go }) {
-  const [episodes, notebook] = await Promise.all([
+export async function render(page, ctx) {
+  const { go } = ctx;
+  const [allEpisodes, allNotes, study] = await Promise.all([
     loadLibrary(),
     api("notebook").catch(() => ({ entries: [] })),
+    api("study").catch(() => ({ space: "all", goals: {} })),
   ]);
+  // Exam space: the home shows one exam hall's own dashboard, or every exam side by side ("전체").
+  const space =
+    study.space !== "all" && visibleExams().some((x) => x.id === study.space) ? study.space : "all";
+  const inSpace = (e) => space === "all" || e.exam === space;
+  const episodes = allEpisodes.filter(inSpace);
+  const examById = new Map(allEpisodes.map((e) => [e.id, e.exam]));
+  const notebook = {
+    entries: allNotes.entries.filter((n) => space === "all" || examById.get(n.episodeId) === space),
+  };
+  const allResults = allEpisodes
+    .flatMap((e) => finishedAttempts(e).map((a) => ({ e, a, p: percentOf(a) })))
+    .filter((r) => r.p !== null);
+  const rerender = () => {
+    page.replaceChildren();
+    return render(page, ctx);
+  };
+  const setSpace = async (id) => {
+    await api("study", { space: id });
+    page.classList.remove(...[...page.classList].filter((c) => c.startsWith("space-")));
+    await rerender();
+  };
+  page.classList.remove(...[...page.classList].filter((c) => c.startsWith("space-")));
+  page.classList.add("space-" + space);
   const active = episodes.map((e) => [e, openAttempt(e)]).find(([, a]) => a);
   const results = episodes
     .flatMap((e) => finishedAttempts(e).map((a) => ({ e, a, p: percentOf(a) })))
@@ -31,7 +80,7 @@ export async function render(page, { go }) {
     .sort((x, y) => x.a.submittedAt - y.a.submittedAt);
   const drafts = episodes.filter((e) => progressOf(e).stage !== "ready");
   const ready = episodes.filter((e) => progressOf(e).stage === "ready");
-  const open = notebook.entries.filter((n) => !n.mastered).length;
+  const open = notebook.entries.filter((n) => isDue(n)).length;
   const hour = new Date().getHours();
   const greeting =
     hour < 6
@@ -97,7 +146,7 @@ export async function render(page, { go }) {
     stat("응시 가능", ready.length, "회차"),
     stat("제작 중", drafts.length, "회차"),
     stat("최근 5회 평균", avg === null ? "—" : avg, avg === null ? "" : "%"),
-    stat("복습할 오답", open, "문항", "#/notebook"),
+    stat("오늘 복습할 오답", open, "문항", "#/notebook"),
   );
 
   const shortDate = (ms) =>
@@ -117,7 +166,15 @@ export async function render(page, { go }) {
       rows: last,
     };
   };
-  const sets = [
+  const sets = (space === "all"
+    ? null
+    : [
+        setOf(
+          examName({ exam: space }).replace(/관$/, ""),
+          examName({ exam: space }).replace(/관$/, ""),
+          results,
+        ),
+      ]) ?? [
     setOf("전체", "전체", results),
     setOf(
       "토익",
@@ -244,8 +301,25 @@ export async function render(page, { go }) {
         }),
       )
     : null;
+  const spaceBar = h(
+    "div",
+    { class: "space-bar" },
+    h("small", { class: "muted", text: "준비 중인 시험" }),
+    segmented(
+      [["all", "전체"], ...visibleExams().map((x) => [x.id, x.hall.replace(/관$/, "")])],
+      space,
+      (v) => void setSpace(v).catch(toastError),
+      "시험 공간",
+    ),
+  );
+  const top =
+    space === "all"
+      ? myExams(allResults, allEpisodes, allNotes.entries, study, setSpace)
+      : levelCard(space, allResults, study, notebook.entries, episodes, { go, rerender });
   page.append(
     hero,
+    spaceBar,
+    top,
     stats,
     advice,
     h(
@@ -256,7 +330,13 @@ export async function render(page, { go }) {
         "div",
         { class: "stack" },
         working,
-        card({}, h("div", { class: "card-head" }, h("h2", { text: "새 회차 만들기" })), hallCards),
+        card(
+          {},
+          h("div", { class: "card-head" }, h("h2", { text: "새 회차 만들기" })),
+          space === "all"
+            ? hallCards
+            : (hallCards.querySelector(".hall-" + space)?.cloneNode(true) ?? hallCards),
+        ),
       ),
     ),
   );
@@ -276,6 +356,242 @@ function stat(label, value, unit, href) {
     h("strong", {}, String(value), unit ? h("span", { text: unit }) : null),
   ];
   return href ? h("a", { class: "stat", href }, ...body) : h("div", { class: "stat" }, ...body);
+}
+
+/** "전체" space: one card per exam hall with its D-day, current level and today's reviews. */
+function myExams(results, episodes, notes, study, setSpace) {
+  const examOfNote = new Map(episodes.map((e) => [e.id, e.exam]));
+  return h(
+    "div",
+    { class: "my-exams" },
+    ...visibleExams().map((x) => {
+      const goal = study.goals?.[x.id];
+      const lv = currentLevel(results, x.id, goal);
+      const due = notes.filter((n) => examOfNote.get(n.episodeId) === x.id && isDue(n)).length;
+      const d = daysUntil(goal?.date);
+      return h(
+        "button",
+        {
+          type: "button",
+          class: "card my-exam space-" + x.id,
+          onclick: () => void setSpace(x.id).catch(toastError),
+        },
+        h(
+          "div",
+          { class: "card-head" },
+          h("h2", { text: x.hall }),
+          d != null ? chip(ddayLabel(d), d <= 14 ? "warn" : "info") : null,
+        ),
+        h("p", { class: "my-exam-score" }, ...levelHeadline(lv, goal)),
+        h("small", { class: "muted" }, `${goalText(x.id, goal) || "목표 미설정"} · 오늘 복습 ${due}문항`),
+        h("span", { class: "link" }, "이 시험 공간으로 ", icon("arrow", 14)),
+      );
+    }),
+  );
+}
+
+const goalText = (id, g) =>
+  !g
+    ? ""
+    : id === "toeic"
+      ? g.target
+        ? `목표 ${g.target}점`
+        : ""
+      : id === "jlpt"
+        ? g.level
+          ? `목표 ${g.level} 합격`
+          : ""
+        : g.target
+          ? `목표 평균 ${g.target}점`
+          : "";
+
+function levelHeadline(lv, goal) {
+  if (!lv || (!lv.answered && lv.exam !== "jlpt"))
+    return [h("span", { class: "muted", text: "아직 응시 기록이 없어요" })];
+  if (lv.exam === "toeic") {
+    if (lv.total)
+      return [h("strong", { text: `${lv.total.low}–${lv.total.high}` }), h("span", { text: "점 추정" })];
+    const [id, sec] = Object.entries(lv.sections)[0];
+    return [h("strong", { text: `${sec.low}–${sec.high}` }), h("span", { text: ` ${id} 추정 (495점 만점)` })];
+  }
+  if (lv.exam === "jlpt") {
+    if (!lv.answered) return [h("span", { class: "muted", text: `${lv.level} 응시 기록이 없어요` })];
+    const est = lv.estimate;
+    return [
+      h("strong", { text: `${est.total}` }),
+      h("span", { text: `/180 추정 · ${lv.level}` }),
+      est.passed === null ? null : chip(est.passed ? "합격권" : "불합격권", est.passed ? "ok" : "danger"),
+    ];
+  }
+  return [h("strong", { text: `${lv.percent}%` }), h("span", { text: " 정답률" })];
+}
+
+/** One exam space: goal and D-day, current level by section, weakest types, today's tasks. */
+function levelCard(space, results, study, notes, episodes, { go, rerender }) {
+  const goal = study.goals?.[space] ?? {};
+  const lv = currentLevel(results, space, goal);
+  const d = daysUntil(goal.date);
+  const due = notes.filter((n) => isDue(n)).length;
+  const today = answeredToday(
+    results.filter((r) => r.e.exam === space),
+    notes,
+  );
+  const dailyGoal = 20;
+  const level = goal.level ?? lv?.level ?? "N3";
+
+  const make = async (body, label) => {
+    const e = await api("episodes", body);
+    toast(`${label}를 만들었어요. 문항 생성을 시작합니다.`, "ok");
+    go("episode/" + e.id);
+    production.start(e.id).catch((err) => toastError(err));
+  };
+
+  // Goal editor (inline).
+  const editor = h("div", { class: "goal-editor", hidden: true });
+  const dateInput = h("input", { class: "input", type: "date", value: goal.date ?? "" });
+  const targetInput =
+    space === "jlpt"
+      ? h(
+          "select",
+          { class: "input" },
+          ...JLPT_LEVELS.map((l) => h("option", { value: l, text: `${l} 합격`, selected: l === level })),
+        )
+      : h("input", {
+          class: "input",
+          type: "number",
+          min: space === "toeic" ? "10" : "1",
+          max: space === "toeic" ? "990" : "100",
+          step: space === "toeic" ? "5" : "1",
+          value: String(goal.target ?? ""),
+          placeholder: space === "toeic" ? "예: 850" : "예: 60",
+        });
+  editor.append(
+    h("label", { class: "field" }, h("span", { text: "시험일" }), dateInput),
+    h(
+      "label",
+      { class: "field" },
+      h("span", { text: space === "toeic" ? "목표 점수" : space === "jlpt" ? "목표 레벨" : "목표 평균" }),
+      targetInput,
+    ),
+    button(
+      "저장",
+      async () => {
+        const next = { ...study.goals, [space]: { date: dateInput.value || null } };
+        if (space === "jlpt") next[space].level = targetInput.value;
+        else next[space].target = Number(targetInput.value) || null;
+        await api("study", { goals: next });
+        toast("목표를 저장했어요.", "ok");
+        await rerender();
+      },
+      { kind: "primary", small: true },
+    ),
+  );
+
+  const sections = [];
+  if (lv?.exam === "toeic")
+    for (const [id, sec] of Object.entries(lv.sections ?? {}))
+      sections.push(stat(`${id} 추정`, `${sec.low}–${sec.high}`, ""));
+  if (lv?.exam === "jlpt" && lv.answered)
+    for (const b of Object.values(lv.estimate.sections))
+      sections.push(
+        stat(
+          `${b.label} · 기준 ${b.min}`,
+          b.score === null ? "—" : b.score,
+          b.score === null ? "" : `/${b.max}`,
+        ),
+      );
+  const weak = weakParts(lv, space === "jlpt" ? 3 : 2);
+  const practice = weakPractice(lv);
+  const diag = diagnosticSet(space, level);
+
+  // Today's tasks: reviews due, the daily question goal, a ready episode, the weak-type set.
+  const ready = episodes.find((e) => progressOf(e).stage === "ready" && !finishedAttempts(e).length);
+  const tasks = [
+    due
+      ? h(
+          "a",
+          { class: "task", href: "#/notebook" },
+          icon("notebook", 16),
+          h("span", { text: `오답 복습 ${due}문항` }),
+          chip("오늘"),
+        )
+      : h("div", { class: "task done" }, icon("check", 16), h("span", { text: "오늘 복습할 오답 없음" })),
+    h(
+      "div",
+      { class: ["task", today >= dailyGoal && "done"] },
+      icon(today >= dailyGoal ? "check" : "edit", 16),
+      h("span", { text: `오늘 ${today} / ${dailyGoal}문항` }),
+      progress(Math.min(today, dailyGoal), dailyGoal, today >= dailyGoal ? "ok" : ""),
+    ),
+    ready
+      ? h(
+          "a",
+          { class: "task", href: "#/episode/" + ready.id },
+          icon("play", 16),
+          h("span", { text: `${ready.title} 응시하기` }),
+        )
+      : null,
+  ];
+
+  return card(
+    { class: "level-card space-" + space },
+    h(
+      "div",
+      { class: "card-head" },
+      h(
+        "h2",
+        {},
+        space === "jlpt"
+          ? `JLPT ${level} 현재 실력`
+          : `${examName({ exam: space }).replace(/관$/, "")} 현재 실력`,
+      ),
+      h(
+        "div",
+        { class: "row" },
+        d != null ? chip(`${ddayLabel(d)} · ${goal.date}`, d <= 14 ? "warn" : "info") : null,
+        goalText(space, goal) ? chip(goalText(space, goal), "ok") : null,
+        button(
+          goal.date || goal.target || goal.level ? "목표 수정" : "목표·시험일 설정",
+          () => (editor.hidden = !editor.hidden),
+          {
+            small: true,
+            iconName: "flag",
+          },
+        ),
+      ),
+    ),
+    editor,
+    h("p", { class: "level-headline" }, ...levelHeadline(lv, goal)),
+    sections.length ? h("div", { class: "stats compact" }, ...sections) : null,
+    h("p", {
+      class: "muted small",
+      text: lv?.answered
+        ? `최근 ${lv.attempts}회 · ${lv.answered}문항 기준 추정치입니다. 공식 점수 환산과 다를 수 있어요.`
+        : "진단 테스트를 보면 유형별로 2~3문항씩 풀어서 바로 현재 실력을 추정합니다.",
+    }),
+    weak.length
+      ? h(
+          "div",
+          { class: "weak-list" },
+          h("strong", { text: "약한 유형" }),
+          ...weak.map((p) =>
+            chip(
+              `${space === "toeic" ? "Part " + p.part : p.label} ${p.percent}%`,
+              p.percent < 50 ? "danger" : "warn",
+            ),
+          ),
+        )
+      : null,
+    h("div", { class: "tasks" }, h("strong", { text: "오늘 할 일" }), ...tasks),
+    h(
+      "div",
+      { class: "row wrap" },
+      practice
+        ? button("약점 연습 만들기", () => make(practice, "약점 연습"), { kind: "primary", iconName: "wand" })
+        : null,
+      diag ? button("진단 테스트 만들기", () => make(diag, "진단 테스트"), { iconName: "sparkle" }) : null,
+    ),
+  );
 }
 
 export function episodeRow(e) {

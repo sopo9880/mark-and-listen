@@ -3,9 +3,19 @@ import { h, icon, card, chip, button, segmented, empty, fmtDate } from "./dom.mj
 import { api, loadLibrary } from "./api.mjs";
 import { partLabel, isAudioGroup } from "../lib/exams.mjs";
 import { choiceMark, examName } from "./model.mjs";
+import { isDue, REVIEW_DAYS } from "../lib/study.mjs";
+
+const dayText = (ms) => {
+  const days = Math.ceil((ms - Date.now()) / 86400000);
+  return days <= 0 ? "오늘" : days === 1 ? "내일" : `${days}일 뒤`;
+};
 
 export async function render(page) {
-  const [episodes, { entries }] = await Promise.all([loadLibrary(), api("notebook")]);
+  const [episodes, { entries }, study] = await Promise.all([
+    loadLibrary(),
+    api("notebook"),
+    api("study").catch(() => ({ space: "all" })),
+  ]);
   const byId = new Map(episodes.map((e) => [e.id, e]));
   const items = entries
     .map((n) => {
@@ -16,25 +26,37 @@ export async function render(page) {
     })
     .filter(Boolean)
     .sort((a, b) => b.at - a.at);
-  let scope = "open",
-    exam = "all";
+  // Spaced review: notes come back after 1, 3, 7 and 14 days; the exam space set on the home applies here too.
+  let scope = "today",
+    exam = study.space ?? "all";
   const list = h("div", { class: "stack" });
   const counter = h("p", { class: "muted" });
 
   const draw = () => {
     const shown = items.filter(
       (x) =>
-        (scope === "open" ? !x.mastered : scope === "mastered" ? x.mastered : true) &&
+        (scope === "today"
+          ? isDue(x)
+          : scope === "open"
+            ? !x.mastered
+            : scope === "mastered"
+              ? x.mastered
+              : true) &&
         (exam === "all" || x.e.exam === exam),
     );
-    counter.textContent = `복습할 문항 ${items.filter((x) => !x.mastered).length}개 · 익힌 문항 ${items.filter((x) => x.mastered).length}개`;
+    const mine = items.filter((x) => exam === "all" || x.e.exam === exam);
+    counter.textContent = `오늘 복습 ${mine.filter((x) => isDue(x)).length}개 · 진행 중 ${mine.filter((x) => !x.mastered).length}개 · 익힌 문항 ${mine.filter((x) => x.mastered).length}개${exam === "all" ? "" : ` · ${examName({ exam })} 공간`}`;
     list.replaceChildren(
       ...(shown.length
         ? shown.map(practiceCard)
         : [
             empty(
-              scope === "open" ? "복습할 오답이 없어요" : "표시할 문항이 없어요",
-              "응시를 마치면 틀리거나 비운 문항이 여기에 모입니다. 다시 풀어 보고 ‘익혔어요’로 정리하세요.",
+              scope === "today"
+                ? "오늘 복습할 오답이 없어요"
+                : scope === "open"
+                  ? "복습할 오답이 없어요"
+                  : "표시할 문항이 없어요",
+              "틀리거나 비운 문항은 다시 풀 때마다 1일 → 3일 → 7일 → 14일 뒤에 돌아오고, 14일 복습까지 맞히면 익힌 문항이 됩니다.",
             ),
           ]),
     );
@@ -43,6 +65,7 @@ export async function render(page) {
   function practiceCard(x) {
     const { e, g, q } = x;
     let picked = null;
+    const schedule = h("p", { class: "muted small" });
     const choices = h("ol", { class: "choices clickable" });
     const feedback = h("div");
     const drawChoices = () => {
@@ -64,6 +87,15 @@ export async function render(page) {
                 onclick: () => {
                   picked = i;
                   drawChoices();
+                  const right = i === q.answer;
+                  api("notebook", { key: x.key, result: right ? "correct" : "wrong" })
+                    .then(({ review }) => {
+                      Object.assign(x, review);
+                      schedule.textContent = review.mastered
+                        ? "14일 복습까지 맞혔어요. 익힌 문항으로 옮겼습니다."
+                        : `다음 복습: ${dayText(review.due)} (${review.stage}/${REVIEW_DAYS.length}단계)`;
+                    })
+                    .catch(() => {});
                   feedback.replaceChildren(
                     h(
                       "p",
@@ -71,6 +103,7 @@ export async function render(page) {
                       i === q.answer ? "정답이에요!" : `오답 · 정답은 ${choiceMark(e, q.answer)}`,
                     ),
                     h("div", { class: "explain" }, h("strong", { text: "해설 " }), q.explanation),
+                    schedule,
                   );
                 },
               },
@@ -97,6 +130,11 @@ export async function render(page) {
           "div",
           { class: "chips" },
           chip(examName(e)),
+          x.mastered
+            ? chip("익힘", "ok")
+            : x.due
+              ? chip(`복습 ${x.stage}/${REVIEW_DAYS.length} · ${dayText(x.due)}`, isDue(x) ? "warn" : "")
+              : chip("첫 복습", "warn"),
           chip(
             x.mark === null ? "미응답" : `내 답 ${choiceMark(e, x.mark)}`,
             x.mark === null ? "" : "danger",
@@ -162,7 +200,8 @@ export async function render(page) {
       { class: "row wrap" },
       segmented(
         [
-          ["open", "복습할 문항"],
+          ["today", "오늘 복습"],
+          ["open", "진행 중"],
           ["mastered", "익힌 문항"],
           ["all", "전체"],
         ],

@@ -2679,3 +2679,130 @@ u.ja-target {
   font-weight: 700;
   color: var(--muted, #667);
 }
+
+/* Exam spaces: the home becomes one hall's dashboard; each hall keeps its own accent. */
+.space-toeic {
+  --space-accent: #2f7a5a;
+  --space-soft: #e3f0e8;
+}
+.space-jlpt {
+  --space-accent: #b5452f;
+  --space-soft: #f7e6e0;
+}
+.space-cbt {
+  --space-accent: #3d5a96;
+  --space-soft: #e4e9f5;
+}
+.space-all {
+  --space-accent: var(--forest-800);
+  --space-soft: var(--surface-2);
+}
+.space-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.my-exams {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 14px;
+}
+.my-exam {
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  border: 0;
+  border-top: 4px solid var(--space-accent);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.my-exam:hover {
+  background: var(--space-soft);
+}
+.my-exam-score strong,
+.level-headline strong {
+  font-size: 28px;
+  font-weight: 800;
+  color: var(--space-accent);
+  margin-right: 4px;
+}
+.level-card {
+  border-top: 4px solid var(--space-accent);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.level-card .card-head .row {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.stats.compact {
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
+.weak-list,
+.tasks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.tasks > strong,
+.weak-list > strong {
+  width: 100%;
+  font-size: 13px;
+}
+.task {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--space-soft);
+  color: inherit;
+  text-decoration: none;
+  font-size: 14px;
+  flex: 1 1 220px;
+}
+.task.done {
+  opacity: 0.7;
+}
+.task .progress {
+  flex: 1;
+  min-width: 60px;
+}
+.goal-editor {
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--space-soft);
+}
+.goal-editor[hidden] {
+  display: none;
+}
+.ask-box {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ask-box textarea {
+  min-height: 64px;
+  resize: vertical;
+}
+.ask-item {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  white-space: pre-wrap;
+  font-size: 14px;
+}
+.ask-item b {
+  display: block;
+  margin-bottom: 4px;
+}

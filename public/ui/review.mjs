@@ -1,5 +1,5 @@
 import { groupMaterial, richText, questionFigure } from "./material.mjs";
-import { h, icon, card, chip, progress, segmented, fmtDate, fmtClock, button } from "./dom.mjs";
+import { h, icon, card, chip, progress, segmented, fmtDate, fmtClock, button, toastError } from "./dom.mjs";
 import { api, loadEpisode } from "./api.mjs";
 import { examOf, partLabel, isAudioGroup } from "../lib/exams.mjs";
 import { advanceAttempt } from "../lib/attempt.mjs";
@@ -222,6 +222,7 @@ export async function render(page, { params }) {
             ),
             r.mark === null ? h("p", { class: "muted small", text: "미응답" }) : null,
             h("div", { class: "explain" }, h("strong", { text: "해설 " }), q.explanation),
+            askBox(e, q),
           ),
         );
       list.append(block);
@@ -350,4 +351,49 @@ function analysisCard(id, attemptId, saved) {
       ),
     );
   return card({ class: "analysis" }, head, body);
+}
+
+/** "Codex에게 질문하기" under one reviewed item: earlier answers stay with the episode. */
+function askBox(e, q) {
+  const history = h("div", { class: "stack" });
+  const paint = (asks) =>
+    history.replaceChildren(
+      ...asks.map((x) => h("div", { class: "ask-item" }, h("b", { text: "Q. " + x.q }), x.a)),
+    );
+  paint(e.asks?.[q.id] ?? []);
+  const input = h("textarea", {
+    class: "input",
+    maxLength: 600,
+    placeholder: "예: 왜 (B)는 안 되나요? / 이 표현은 언제 쓰나요?",
+  });
+  const send = button(
+    "질문 보내기",
+    async () => {
+      const text = input.value.trim();
+      if (!text) return;
+      send.disabled = true;
+      send.querySelector("span:last-child").textContent = "Codex가 답하는 중…";
+      try {
+        const r = await api("ask", { id: e.id, questionId: q.id, text });
+        (e.asks ??= {})[q.id] = r.asks;
+        paint(r.asks);
+        input.value = "";
+      } catch (err) {
+        toastError(err);
+      } finally {
+        send.disabled = false;
+        send.querySelector("span:last-child").textContent = "질문 보내기";
+      }
+    },
+    { small: true, kind: "primary", iconName: "sparkle" },
+  );
+  const n = e.asks?.[q.id]?.length ?? 0;
+  return h(
+    "details",
+    { class: "ask-box", open: n > 0 },
+    h("summary", {}, icon("sparkle", 15), ` Codex에게 질문하기${n ? ` · ${n}개` : ""}`),
+    history,
+    input,
+    h("div", { class: "row end" }, send),
+  );
 }

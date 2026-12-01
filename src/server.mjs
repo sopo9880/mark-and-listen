@@ -33,7 +33,7 @@ import { join, extname } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { EpisodeStore, notebookEntries, validateWav } from "./episode-store.mjs";
-import { isAudioGroup, audioTimeline, isFullListening } from "../public/lib/exams.mjs";
+import { isAudioGroup, audioTimeline, isFullListening, questionsOf } from "../public/lib/exams.mjs";
 import { advanceAttempt, isOpen } from "../public/lib/attempt.mjs";
 import { groupPrompt, parseGroup, fixedGroup } from "./episode-content.mjs";
 import { jlptPrompt, parseJlptGroup, jlptSolvePrompt } from "./jlpt-content.mjs";
@@ -44,6 +44,8 @@ import { listLiveModels, listTextModels, credentials } from "./live-models.mjs";
 import { wavFromPcm } from "./gemini-live.mjs";
 import { createGeminiLivePool } from "./gemini-live-pool.mjs";
 import { auditionWithOpenAILive } from "./openai-live.mjs";
+import { nextReview, cleanStudy } from "../public/lib/study.mjs";
+import { askPrompt, parseAsk } from "./ask.mjs";
 export const VERSION = APP_VERSION;
 const PUBLIC = fileURLToPath(new URL("../public/", import.meta.url));
 const BUNDLED_PHOTOS = fileURLToPath(new URL("../assets/part1-photos/", import.meta.url));
@@ -281,6 +283,19 @@ export async function buildServer({
     cooldown = 0;
   const modelCache = new Map();
   const notebookFile = join(root, "notebook.json");
+  const studyFile = join(root, "study.json");
+  const readStudy = async () => {
+    try {
+      return cleanStudy(JSON.parse(await readFile(studyFile, "utf8")));
+    } catch {
+      return cleanStudy({});
+    }
+  };
+  const writeJson = async (file, data) => {
+    await writeFile(file + ".tmp", JSON.stringify(data), { mode: 0o600 });
+    await rename(file + ".tmp", file);
+  };
+  let askBusy = false;
   const readNotebook = async () => {
     try {
       const data = JSON.parse(await readFile(notebookFile, "utf8"));
@@ -511,8 +526,18 @@ export async function buildServer({
         return;
       }
       if (req.method === "GET" && path === "/api/notebook") {
-        const { mastered } = await readNotebook();
-        send(res, { entries: notebookEntries(await store.list(), mastered) });
+        const { mastered, reviews = {} } = await readNotebook();
+        // Review schedule per note; a new wrong answer after the last review starts the schedule again.
+        const entries = notebookEntries(await store.list(), mastered).map((n) => {
+          const r = reviews[n.key];
+          if (!r || (r.last ?? 0) < n.at) return { ...n, stage: 0, due: null };
+          return { ...n, stage: r.stage, due: r.due, last: r.last, mastered: n.mastered || r.mastered };
+        });
+        send(res, { entries });
+        return;
+      }
+      if (req.method === "GET" && path === "/api/study") {
+        send(res, await readStudy());
         return;
       }
       if (req.method === "GET" && path === "/api/library") {
@@ -891,8 +916,22 @@ export async function buildServer({
           if (typeof b.key !== "string" || !/^[a-zA-Z0-9-]{1,90}:[a-zA-Z0-9-]{1,90}$/.test(b.key))
             throw fail(400, "오답 노트 항목 오류");
           const notebook = await readNotebook();
+          notebook.reviews ??= {};
+          if (b.result === "correct" || b.result === "wrong") {
+            // A retry in the notebook moves the note along the 1·3·7·14-day schedule.
+            const next = nextReview(notebook.reviews[b.key], b.result === "correct");
+            notebook.reviews[b.key] = next;
+            if (next.mastered) notebook.mastered[b.key] = Date.now();
+            await writeFile(notebookFile + ".tmp", JSON.stringify(notebook), { mode: 0o600 });
+            await rename(notebookFile + ".tmp", notebookFile);
+            send(res, { ok: true, review: next });
+            return;
+          }
           if (b.mastered === true) notebook.mastered[b.key] = Date.now();
-          else delete notebook.mastered[b.key];
+          else {
+            delete notebook.mastered[b.key];
+            delete notebook.reviews[b.key];
+          }
           await writeFile(notebookFile + ".tmp", JSON.stringify(notebook), { mode: 0o600 });
           await rename(notebookFile + ".tmp", notebookFile);
           send(res, { ok: true });
@@ -921,6 +960,47 @@ export async function buildServer({
             throw fail(409, e.code === "ENOENT" ? "저장된 음원이 없습니다." : e.message);
           } finally {
             busy = false;
+          }
+          return;
+        }
+        if (path === "/api/study") {
+          const next = cleanStudy({ ...(await readStudy()), ...b });
+          await writeJson(studyFile, next);
+          send(res, next);
+          return;
+        }
+        if (path === "/api/ask") {
+          // A learner's question about one item, answered by Codex after the attempt; kept with the episode.
+          if (askBusy) throw fail(409, "이전 질문에 답하는 중입니다.");
+          const text = String(b.text ?? "").trim();
+          if (!text || text.length > 600) throw fail(400, "질문을 600자 이내로 입력하세요.");
+          const e = await store.read(b.id);
+          const q = questionsOf(e).find((x) => x.id === b.questionId);
+          if (!q) throw fail(404, "문항을 찾을 수 없습니다.");
+          if (!e.attempts.some((a) => advanceAttempt(a).phase === "done"))
+            throw fail(409, "응시를 마친 문항만 질문할 수 있습니다.");
+          askBusy = true;
+          try {
+            const g = e.groups.find((x) => x.questions?.some((y) => y.id === q.id));
+            const answer = parseAsk(
+              await codexCall({
+                task: "문항 질문",
+                prompt: askPrompt(e, g, q, text, e.asks?.[q.id] ?? []),
+                light: true,
+                signal: AbortSignal.timeout(180000),
+              }),
+            );
+            const fresh = await store.read(e.id);
+            fresh.asks ??= {};
+            (fresh.asks[q.id] ??= []).push({ q: text, a: answer, at: Date.now() });
+            fresh.asks[q.id] = fresh.asks[q.id].slice(-10);
+            await store.write(fresh);
+            send(res, { answer, asks: fresh.asks[q.id] });
+          } catch (err) {
+            log("error", `문항 질문 실패: ${errText(err)}`);
+            throw fail(err.status || 502, err.message || "답을 받지 못했습니다.");
+          } finally {
+            askBusy = false;
           }
           return;
         }

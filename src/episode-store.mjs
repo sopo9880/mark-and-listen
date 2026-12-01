@@ -100,7 +100,8 @@ export class EpisodeStore {
       const level = config?.level;
       if (!EXAMS.jlpt.levels.includes(level)) throw Error("JLPT 레벨(N1–N5)을 선택하세요.");
       const parts = Array.isArray(config?.parts) ? config.parts.map(Number).filter(Number.isInteger) : null;
-      groups = jlptBlueprint(level, parts?.length ? parts : null);
+      const counts = config?.counts && typeof config.counts === "object" ? config.counts : null;
+      groups = jlptBlueprint(level, parts?.length ? parts : null, counts);
       cfg = { level };
     } else {
       groups = blueprint(exam, counts);

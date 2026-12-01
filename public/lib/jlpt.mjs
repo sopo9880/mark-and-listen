@@ -201,8 +201,14 @@ export function jlptSections(level) {
  * Groups for a JLPT episode. `parts` lists the 問題 to include (default: all).
  * Listening groups carry `pictures`: which items use a bundled picture (grid or scene), assigned at creation.
  */
-export function jlptBlueprint(level, parts = null) {
-  const all = jlptMondai(level);
+export function jlptBlueprint(level, parts = null, counts = null) {
+  // `counts` (part → number) shortens 問題 for a diagnostic or practice set; never above the real count.
+  const all = jlptMondai(level).map((m) => {
+    const n = Number(counts?.[m.part]);
+    return Number.isInteger(n) && n >= 1 && n < m.count
+      ? { ...m, count: n, pictures: Math.min(m.pictures ?? 0, n) }
+      : m;
+  });
   const chosen = parts ? all.filter((m) => parts.includes(m.part)) : all;
   if (!chosen.length) throw Error("문제 유형을 하나 이상 선택하세요.");
   const groups = [];
