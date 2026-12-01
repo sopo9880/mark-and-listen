@@ -950,12 +950,19 @@ export async function buildServer({
           const level =
             exam === "jlpt"
               ? (goal.level ??
+                goal.current?.level ??
                 results
                   .filter((r) => r.e.exam === "jlpt")
                   .sort((x, y) => y.a.submittedAt - x.a.submittedAt)[0]?.e.config?.level ??
                 "N3")
               : null;
           const routes = await readRoutes();
+          // A route starts from a measured level: a diagnostic or any attempt, or a score the learner entered.
+          if (
+            !results.some((r) => r.e.exam === exam && (exam !== "jlpt" || r.e.config?.level === level)) &&
+            !goal.current
+          )
+            throw fail(409, "먼저 진단 테스트를 보거나 현재 점수를 입력하세요.");
           routeBusy = true;
           try {
             log("info", `학습 루트 설계 ${exam}${level ? " " + level : ""}`);

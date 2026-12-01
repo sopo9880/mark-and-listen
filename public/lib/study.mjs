@@ -49,9 +49,43 @@ export function cleanStudy(input = {}) {
     }
     const minutes = Number(g.minutes);
     if ([10, 15, 20, 30].includes(minutes)) out.minutes = minutes;
-    if (out.date || out.target || out.level || out.minutes) goals[id] = out;
+    const current = cleanCurrent(id, g.current);
+    if (current) out.current = current;
+    if (out.date || out.target || out.level || out.minutes || out.current) goals[id] = out;
   }
   return { space, goals, autoDaily: input.autoDaily !== false };
+}
+
+/**
+ * A score the learner entered instead of taking a diagnostic. TOEIC: LC/RC (5–495) or a total (10–990);
+ * JLPT: the level and its total (0–180) from a real or practice test.
+ */
+export function cleanCurrent(id, c) {
+  if (!c || typeof c !== "object") return null;
+  const num = (v, lo, hi) => {
+    const n = Number(v);
+    return v !== "" && v != null && Number.isFinite(n) && n >= lo && n <= hi ? Math.round(n) : null;
+  };
+  const at = Number.isFinite(Number(c.at)) ? Number(c.at) : Date.now();
+  if (id === "toeic") {
+    const lc = num(c.lc, 5, 495),
+      rc = num(c.rc, 5, 495);
+    const total = lc != null && rc != null ? lc + rc : num(c.total, 10, 990);
+    return total == null ? null : { total, lc, rc, at };
+  }
+  if (id === "jlpt") {
+    const level = JLPT_LEVELS.includes(c.level) ? c.level : null;
+    const total = num(c.total, 0, 180);
+    return level && total != null ? { level, total, at } : null;
+  }
+  return null;
+}
+
+/** Text for a self-reported score. */
+export function currentText(id, c) {
+  if (!c) return "";
+  if (id === "toeic") return c.lc != null ? `${c.total}점 (LC ${c.lc} · RC ${c.rc})` : `${c.total}점`;
+  return `${c.level} ${c.total}/180`;
 }
 
 const ROUND5 = (x) => Math.round(x / 5) * 5;

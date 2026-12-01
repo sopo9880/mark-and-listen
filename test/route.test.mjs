@@ -203,11 +203,18 @@ test("server: Codex designs the route, today's set is made once from it with its
   };
   assert.equal((await post("daily", { exam: "toeic" })).status, 409, "no route yet");
   await post("study", { goals: { toeic: { target: 850, minutes: 10 } } });
+  assert.equal((await post("route", { exam: "toeic" })).status, 409, "check the level first");
+  const saved = await post("study", {
+    goals: { toeic: { target: 850, minutes: 10, current: { lc: 380, rc: 340 } } },
+  });
+  assert.deepEqual([saved.data.goals.toeic.current.total, saved.data.goals.toeic.current.lc], [720, 380]);
   const route = await post("route", { exam: "toeic" });
   assert.equal(route.status, 200);
   assert.equal(route.data.stages.length, 2);
   assert.equal(calls[0].effort, "low", "the light model designs the route");
   assert.match(calls[0].prompt, /Goal: 850 points/);
+  assert.match(calls[0].prompt, /reported: 720 \(LC 380, RC 340\)/);
+  assert.match(calls[0].prompt, /no practice record yet/);
   const routes = await (await fetch(base + "/api/routes")).json();
   assert.equal(routes.toeic.stages[0].title, "품사 기초");
 

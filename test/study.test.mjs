@@ -40,6 +40,22 @@ test("wrong answers come back after 1, 3, 7 and 14 days; a miss starts again", (
   assert.equal(isDue({ due: 1, mastered: true }, 5), false);
 });
 
+test("a current score can stand in for a diagnostic", () => {
+  assert.deepEqual(
+    cleanStudy({
+      goals: {
+        toeic: { current: { total: 785, at: 1 } },
+        jlpt: { current: { level: "N2", total: 98, at: 1 } },
+      },
+    }).goals,
+    {
+      toeic: { date: null, target: null, current: { total: 785, lc: null, rc: null, at: 1 } },
+      jlpt: { date: null, level: null, current: { level: "N2", total: 98, at: 1 } },
+    },
+  );
+  assert.equal(cleanStudy({ goals: { toeic: { current: { lc: 600, rc: 300 } } } }).goals.toeic, undefined);
+});
+
 test("goals and D-day", () => {
   const now = new Date(2026, 11, 1, 23, 50);
   assert.equal(daysUntil("2026-12-11", now), 10);

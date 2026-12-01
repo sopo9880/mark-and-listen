@@ -22,6 +22,7 @@ import {
   ddayLabel,
   isDue,
   answeredToday,
+  currentText,
 } from "../lib/study.mjs";
 import { JLPT_LEVELS } from "../lib/jlpt.mjs";
 import { partShort } from "../lib/route.mjs";
@@ -379,16 +380,7 @@ function routeCard(space, route, episodes, study, { go, rerender }) {
     toast("학습 루트를 만들었어요.", "ok");
     await rerender();
   };
-  if (!route)
-    return card(
-      { class: "route-card space-" + space },
-      h("div", { class: "card-head" }, h("h2", {}, icon("sparkle", 18), " 나의 학습 루트")),
-      h("p", {
-        class: "muted",
-        text: "목표·시험일과 지금까지의 유형별 정답률로 Codex(가벼운 모델)가 시험일까지의 단계를 설계합니다. 그 루트대로 매일 짧은 세트를 만들어 드려요. 기록이 없으면 진단 테스트부터 보는 걸 추천해요.",
-      }),
-      h("div", { class: "row" }, button("학습 루트 만들기", build, { kind: "primary", iconName: "sparkle" })),
-    );
+  if (!route) return startCard(space, episodes, study, { go, rerender, build });
   const stage = route.stages[route.current] ?? route.stages[0];
   const partName = (p) => partShort(space, route.level, p);
   const p = daily ? progressOf(daily) : null;
@@ -488,6 +480,136 @@ function routeCard(space, route, episodes, study, { go, rerender }) {
   );
 }
 
+/**
+ * Before a route: check the level first — take the short diagnostic or enter a current score — then let
+ * Codex design the route from it.
+ */
+function startCard(space, episodes, study, { go, rerender, build }) {
+  const goal = study.goals?.[space] ?? {};
+  const level = goal.level ?? goal.current?.level ?? "N3";
+  const measured = episodes.some(
+    (e) => finishedAttempts(e).length && (space !== "jlpt" || e.config?.level === level),
+  );
+  const diag = episodes.find((e) => /진단 테스트/.test(e.title) && !finishedAttempts(e).length);
+  const known = measured || !!goal.current;
+
+  const form = h("div", { class: "goal-editor", hidden: true });
+  const num = (placeholder, max) =>
+    h("input", { class: "input", type: "number", min: "0", max: String(max), step: "5", placeholder });
+  if (space === "toeic") {
+    const lc = num("예: 380", 495),
+      rc = num("예: 340", 495),
+      total = num("예: 720", 990);
+    form.append(
+      h("label", { class: "field" }, h("span", { text: "LC" }), lc),
+      h("label", { class: "field" }, h("span", { text: "RC" }), rc),
+      h("label", { class: "field" }, h("span", { text: "또는 총점만" }), total),
+      button(
+        "저장",
+        async () => {
+          await saveCurrent({ lc: lc.value, rc: rc.value, total: total.value });
+        },
+        { kind: "primary", small: true },
+      ),
+    );
+  } else {
+    const lv = h(
+      "select",
+      { class: "input" },
+      ...JLPT_LEVELS.map((l) => h("option", { value: l, text: l, selected: l === level })),
+    );
+    const total = h("input", { class: "input", type: "number", min: "0", max: "180", placeholder: "예: 98" });
+    form.append(
+      h("label", { class: "field" }, h("span", { text: "레벨" }), lv),
+      h("label", { class: "field" }, h("span", { text: "총점 (180점 만점)" }), total),
+      button("저장", () => saveCurrent({ level: lv.value, total: total.value }), {
+        kind: "primary",
+        small: true,
+      }),
+    );
+  }
+  async function saveCurrent(current) {
+    const next = { ...study.goals, [space]: { ...goal, current: { ...current, at: Date.now() } } };
+    const saved = await api("study", { goals: next });
+    if (!saved.goals?.[space]?.current)
+      throw Error("점수를 확인하세요. TOEIC은 LC·RC 5~495 또는 총점 10~990입니다.");
+    toast("현재 점수를 저장했어요. 이제 학습 루트를 만들 수 있어요.", "ok");
+    await rerender();
+  }
+
+  const step = (n, title, done, ...body) =>
+    h(
+      "div",
+      { class: ["start-step", done && "done"] },
+      h("span", { class: "step-no", text: done ? "✓" : String(n) }),
+      h("div", { class: "stack" }, h("strong", { text: title }), ...body),
+    );
+  return card(
+    { class: "route-card space-" + space },
+    h("div", { class: "card-head" }, h("h2", {}, icon("sparkle", 18), " 학습 시작하기")),
+    step(
+      1,
+      "지금 실력 확인",
+      known,
+      h("p", {
+        class: "muted small",
+        text: known
+          ? measured
+            ? "응시 기록으로 유형별 실력을 확인했어요."
+            : `입력한 점수: ${currentText(space, goal.current)} · 진단 테스트를 보면 유형별로 더 정확해져요.`
+          : "유형별로 2~3문항씩 담은 진단 테스트(약 20분)를 보거나, 최근 시험 점수를 입력하세요.",
+      }),
+      h(
+        "div",
+        { class: "row wrap" },
+        diag
+          ? h(
+              "a",
+              { class: "btn btn-primary btn-sm", href: "#/episode/" + diag.id },
+              icon("play", 15),
+              h("span", {
+                text: progressOf(diag).stage === "ready" ? "진단 테스트 보기" : "진단 테스트 준비 중",
+              }),
+            )
+          : button(
+              "진단 테스트 만들기",
+              async () => {
+                const e = await api("episodes", diagnosticSet(space, level));
+                toast("진단 테스트를 만들었어요. 준비되면 바로 응시하세요.", "ok");
+                production.start(e.id).catch((err) => toastError(err));
+                go("episode/" + e.id);
+              },
+              { kind: known ? "" : "primary", small: true, iconName: "sparkle" },
+            ),
+        button(goal.current ? "점수 다시 입력" : "현재 점수 입력", () => (form.hidden = !form.hidden), {
+          small: true,
+          iconName: "edit",
+        }),
+      ),
+      form,
+    ),
+    step(
+      2,
+      "학습 루트 만들기",
+      false,
+      h("p", {
+        class: "muted small",
+        text: "목표·시험일과 확인한 실력으로 Codex(가벼운 모델)가 시험일까지의 단계를 설계하고, 그 루트대로 매일 짧은 세트를 만들어 드려요.",
+      }),
+      h(
+        "div",
+        { class: "row" },
+        button("학습 루트 만들기", build, {
+          kind: "primary",
+          small: true,
+          iconName: "sparkle",
+          disabled: !known,
+        }),
+      ),
+    ),
+  );
+}
+
 /** "전체" space: one card per exam hall with its D-day, current level and today's reviews. */
 function myExams(results, episodes, notes, study, setSpace) {
   const examOfNote = new Map(episodes.map((e) => [e.id, e.exam]));
@@ -536,6 +658,13 @@ const goalText = (id, g) =>
           : "";
 
 function levelHeadline(lv, goal) {
+  if ((!lv || !lv.answered) && goal?.current)
+    return [
+      h("strong", { text: String(goal.current.total) }),
+      h("span", {
+        text: ` 입력한 점수${goal.current.level ? " · " + goal.current.level + " (180점 만점)" : ""}`,
+      }),
+    ];
   if (!lv || (!lv.answered && lv.exam !== "jlpt"))
     return [h("span", { class: "muted", text: "아직 응시 기록이 없어요" })];
   if (lv.exam === "toeic") {
@@ -730,7 +859,9 @@ function levelCard(space, results, study, notes, episodes, { go, rerender }) {
       practice
         ? button("약점 연습 만들기", () => make(practice, "약점 연습"), { kind: "primary", iconName: "wand" })
         : null,
-      diag ? button("진단 테스트 만들기", () => make(diag, "진단 테스트"), { iconName: "sparkle" }) : null,
+      diag && lv?.answered
+        ? button("진단 테스트 다시 보기", () => make(diag, "진단 테스트"), { iconName: "sparkle" })
+        : null,
     ),
   );
 }
