@@ -1692,7 +1692,7 @@ export async function buildServer({
       if (!["GET", "HEAD"].includes(req.method)) throw fail(404, "파일 없음");
       const name = path === "/" ? "index.html" : path.slice(1);
       if (
-        !/^(?:(?:ui|lib)\/[a-z0-9-]+\.mjs|full-lc-images\/[a-z0-9-]+\.svg|[a-z0-9-]+\.(?:html|mjs|css|png))$/.test(
+        !/^(?:(?:ui|lib)\/[a-z0-9-]+\.mjs|full-lc-images\/[a-z0-9-]+\.svg|img\/interviewer\/[a-z-]+\.jpg|[a-z0-9-]+\.(?:html|mjs|css|png))$/.test(
           name,
         )
       )
@@ -1703,6 +1703,7 @@ export async function buildServer({
         ".css": "text/css",
         ".png": "image/png",
         ".svg": "image/svg+xml",
+        ".jpg": "image/jpeg",
       }[extname(name)];
       await stream(req, res, join(PUBLIC, name), type);
     } catch (e) {

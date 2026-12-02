@@ -7,6 +7,92 @@ import { OPIC_SECONDS, typeLabel, topicKo, OPIC_GRADES } from "../lib/opic.mjs";
 import { questionsOf, readyToTake } from "../lib/exams.mjs";
 
 const RATE = 16000;
+export const INTERVIEWER_NAME = "Ellie";
+
+/**
+ * The interviewer (our own character): idle with blinks, mouth frames following the question audio's level
+ * while she speaks, and a listening face while the answer is recorded.
+ */
+class Interviewer {
+  constructor() {
+    const frames = ["idle", "blink", "talk", "talk-wide", "listen"];
+    this.imgs = Object.fromEntries(
+      frames.map((f) => [
+        f,
+        h("img", { src: `img/interviewer/${f}.jpg`, alt: "", draggable: false, class: "frame" }),
+      ]),
+    );
+    this.el = h(
+      "div",
+      { class: "interviewer" },
+      h("div", { class: "portrait" }, ...Object.values(this.imgs)),
+      h("small", { text: `Interviewer · ${INTERVIEWER_NAME}` }),
+    );
+    this.mode = "idle";
+    this.show("idle");
+    this.blinkTimer = setTimeout(() => this.blink(), 2500);
+  }
+  show(frame) {
+    if (this.frame === frame) return;
+    this.frame = frame;
+    for (const [k, img] of Object.entries(this.imgs)) img.classList.toggle("on", k === frame);
+  }
+  blink() {
+    if (this.mode !== "talking") {
+      const back = this.mode === "listening" ? "listen" : "idle";
+      this.show("blink");
+      setTimeout(() => this.mode !== "talking" && this.show(back), 140);
+    }
+    this.blinkTimer = setTimeout(() => this.blink(), 2500 + Math.random() * 3500);
+  }
+  /** Mouth follows the loudness of the playing question. */
+  talk(audio) {
+    this.mode = "talking";
+    this.el.classList.add("talking");
+    try {
+      this.ctx ??= new AudioContext();
+      const source = this.ctx.createMediaElementSource(audio);
+      const analyser = this.ctx.createAnalyser();
+      analyser.fftSize = 512;
+      source.connect(analyser);
+      analyser.connect(this.ctx.destination);
+      const data = new Uint8Array(analyser.fftSize);
+      const step = () => {
+        if (this.mode !== "talking") return;
+        analyser.getByteTimeDomainData(data);
+        let peak = 0;
+        for (const v of data) peak = Math.max(peak, Math.abs(v - 128));
+        this.show(peak > 42 ? "talk-wide" : peak > 14 ? "talk" : "idle");
+        setTimeout(step, 90);
+      };
+      this.ctx.resume().catch(() => {});
+      step();
+    } catch {
+      // No analyser: alternate the mouth frames while the audio plays.
+      const step = () => {
+        if (this.mode !== "talking") return;
+        this.show(this.frame === "talk" ? "talk-wide" : this.frame === "talk-wide" ? "idle" : "talk");
+        setTimeout(step, 160);
+      };
+      step();
+    }
+  }
+  listen() {
+    this.mode = "listening";
+    this.el.classList.remove("talking");
+    this.show("listen");
+  }
+  idle() {
+    this.mode = "idle";
+    this.el.classList.remove("talking");
+    this.show("idle");
+  }
+  stop() {
+    this.mode = "idle";
+    clearTimeout(this.blinkTimer);
+    this.ctx?.close().catch(() => {});
+  }
+}
 const MAX_ANSWER = 300; // seconds
 
 /** Microphone capture as 16 kHz mono 16-bit PCM, ready to send as WAV. */
@@ -224,7 +310,8 @@ export async function render(page, { params, go }) {
       iconName: "arrow",
     });
     const counter = h("span", { class: "chip" });
-    const avatar = h("div", { class: "interviewer" }, icon("headphones", 40), h("small", { text: "면접관" }));
+    const interviewer = new Interviewer();
+    const avatar = interviewer.el;
 
     const left = () => Math.max(0, OPIC_SECONDS - (Date.now() - e.speaking.startedAt) / 1000);
     const tick = () => {
@@ -249,17 +336,17 @@ export async function render(page, { params, go }) {
       phase = "question";
       next.disabled = true;
       status.textContent = again ? "질문을 한 번 더 들려드려요…" : "질문을 듣고 있어요…";
-      avatar.classList.add("talking");
       const seg = segOf(e, q);
       audio?.pause();
       audio = new Audio(seg.audio);
+      interviewer.talk(audio);
       audio.onended = () => void startRecording().catch(toastError);
       audio.onerror = () => void startRecording().catch(toastError);
       await audio.play().catch(() => startRecording());
     }
 
     async function startRecording() {
-      avatar.classList.remove("talking");
+      interviewer.listen();
       rec = new Recorder();
       try {
         await rec.start();
@@ -289,6 +376,7 @@ export async function render(page, { params, go }) {
         index++;
         replayed = false;
         replayUntil = 0;
+        interviewer.idle();
         if (index >= qs.length) return submit(false);
         draw();
         await playQuestion();
@@ -366,6 +454,7 @@ export async function render(page, { params, go }) {
       clearInterval(timer);
       audio?.pause();
       rec?.cancel();
+      interviewer.stop();
       window.removeEventListener("hashchange", stopAll);
     };
     window.addEventListener("hashchange", stopAll);
