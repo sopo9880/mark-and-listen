@@ -29,11 +29,17 @@ import { createServer } from "node:http";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile, writeFile, mkdir, stat, rename } from "node:fs/promises";
 import { createReadStream } from "node:fs";
-import { join, extname } from "node:path";
+import { join, extname, dirname } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { EpisodeStore, notebookEntries, validateWav } from "./episode-store.mjs";
-import { isAudioGroup, audioTimeline, isFullListening, questionsOf } from "../public/lib/exams.mjs";
+import {
+  isAudioGroup,
+  audioTimeline,
+  isFullListening,
+  questionsOf,
+  readyToTake,
+} from "../public/lib/exams.mjs";
 import { advanceAttempt, isOpen } from "../public/lib/attempt.mjs";
 import { groupPrompt, parseGroup, fixedGroup } from "./episode-content.mjs";
 import { jlptPrompt, parseJlptGroup, jlptSolvePrompt } from "./jlpt-content.mjs";
@@ -55,6 +61,8 @@ import {
 } from "../public/lib/route.mjs";
 import { routePrompt, parseRouteJson } from "./route.mjs";
 import { askPrompt, parseAsk } from "./ask.mjs";
+import { opicPrompt, parseOpicGroup, evaluationPrompt, parseEvaluation } from "./opic-content.mjs";
+import { transcribeWithGeminiLive } from "./gemini-transcribe.mjs";
 export const VERSION = APP_VERSION;
 const PUBLIC = fileURLToPath(new URL("../public/", import.meta.url));
 const BUNDLED_PHOTOS = fileURLToPath(new URL("../assets/part1-photos/", import.meta.url));
@@ -67,6 +75,12 @@ const dataRoot = () =>
     "mark-and-listen",
   );
 const fail = (status, message) => Object.assign(Error(message), { status });
+/** True when a recorded answer holds no speech (peak below about −40 dBFS). */
+function isSilent(wav) {
+  let peak = 0;
+  for (let i = 44; i + 1 < wav.length; i += 2) peak = Math.max(peak, Math.abs(wav.readInt16LE(i)));
+  return peak < 330;
+}
 const json = async (req) => {
   if (!req.headers["content-type"]?.startsWith("application/json")) throw fail(415, "JSON 필요");
   let size = 0;
@@ -199,6 +213,7 @@ export async function buildServer({
   generate = generateWithProvider,
   codex = generateWithCodex,
   live,
+  transcriber,
   models = listLiveModels,
   textModels = listTextModels,
   autoUpdate = true,
@@ -332,6 +347,16 @@ export async function buildServer({
     await writeFile(file + ".tmp", JSON.stringify(data), { mode: 0o600 });
     await rename(file + ".tmp", file);
   };
+  let opicBusy = false;
+  /** Speech-to-text for a recorded answer: Gemini Live input transcription (Gemini is used only through Live). */
+  const transcribe =
+    transcriber ??
+    (async ({ wav, signal }) => {
+      const { provider, apiKey, model } = await liveArgs();
+      if (provider !== "gemini")
+        throw fail(400, "답변 전사는 Gemini Live로만 합니다. 설정에서 Gemini Live를 연결하세요.");
+      return transcribeWithGeminiLive({ model, apiKey, wav, signal });
+    });
   let askBusy = false,
     routeBusy = false;
   const routesFile = join(root, "routes.json");
@@ -547,7 +572,8 @@ export async function buildServer({
         req.headers["sec-fetch-site"] === "cross-site"
       )
         throw fail(403, "다른 사이트의 요청은 허용하지 않습니다.");
-      const path = new URL(req.url, "http://localhost").pathname;
+      const url = new URL(req.url, "http://localhost");
+      const path = url.pathname;
       if (req.method === "GET" && path === "/api/session") {
         send(res, { token, build: VERSION, testMode, ...(smoke ? { smoke: true } : {}) });
         return;
@@ -662,6 +688,46 @@ export async function buildServer({
       const media = /^\/api\/media\/([a-zA-Z0-9-]+)\/([a-zA-Z0-9-]+)$/.exec(path);
       if (media && ["GET", "HEAD"].includes(req.method)) {
         await stream(req, res, await store.audio(media[1], media[2]), "audio/wav");
+        return;
+      }
+      if (req.method === "POST" && path === "/api/opic/answer") {
+        // A recorded OPIc answer: 16-bit mono WAV made in the browser, saved next to the episode's audio.
+        if (req.headers["x-mark-session"] !== token) throw fail(403, "앱을 새로고침하세요.");
+        const id = url.searchParams.get("id") ?? "",
+          qid = url.searchParams.get("q") ?? "";
+        let size = 0;
+        const parts = [];
+        for await (const chunk of req) {
+          size += chunk.length;
+          if (size > 12_000_000) throw fail(413, "녹음이 너무 깁니다 (최대 약 6분).");
+          parts.push(chunk);
+        }
+        const wav = Buffer.concat(parts);
+        let rate;
+        try {
+          rate = validateWav(wav);
+        } catch {
+          throw fail(400, "녹음 형식을 읽지 못했습니다.");
+        }
+        const e = await store.read(id);
+        if (e.exam !== "opic") throw fail(400, "OPIc 회차가 아닙니다.");
+        if (!e.speaking?.startedAt || e.speaking.submittedAt) throw fail(409, "진행 중인 응시가 없습니다.");
+        if (!questionsOf(e).some((q) => q.id === qid) || !/^[a-z0-9-]{1,40}$/.test(qid))
+          throw fail(404, "문항 없음");
+        const sid = "ans-" + qid;
+        const dest = await store.audio(e.id, sid);
+        await mkdir(dirname(dest), { recursive: true });
+        await writeFile(dest + ".tmp", wav);
+        await rename(dest + ".tmp", dest);
+        const fresh = await store.read(id);
+        fresh.speaking.answers[qid] = {
+          duration: (wav.length - 44) / (rate * 2),
+          at: Date.now(),
+          audio: `/api/media/${e.id}/${sid}`,
+          transcript: null,
+        };
+        await store.write(fresh);
+        send(res, { answer: fresh.speaking.answers[qid] });
         return;
       }
       if (req.method === "POST" && path.startsWith("/api/")) {
@@ -1098,6 +1164,78 @@ export async function buildServer({
           }
           return;
         }
+        if (path === "/api/opic/start") {
+          const e = await store.read(b.id);
+          if (e.exam !== "opic") throw fail(400, "OPIc 회차가 아닙니다.");
+          if (!readyToTake(e)) throw fail(409, "질문 생성과 낭독이 끝나야 응시할 수 있습니다.");
+          if (e.speaking?.startedAt && !e.speaking.submittedAt) {
+            send(res, e);
+            return;
+          }
+          // A new try keeps the earlier result in the history.
+          if (e.speaking?.submittedAt) (e.speakingHistory ??= []).push(e.speaking);
+          e.speaking = { startedAt: Date.now(), answers: {} };
+          send(res, await store.write(e));
+          return;
+        }
+        if (path === "/api/opic/submit") {
+          const e = await store.read(b.id);
+          if (!e.speaking?.startedAt) throw fail(409, "진행 중인 응시가 없습니다.");
+          e.speaking.submittedAt ??= Date.now();
+          send(res, await store.write(e));
+          return;
+        }
+        if (path === "/api/opic/evaluate") {
+          // Transcribe every answer (Live), then Codex estimates the grade with feedback per question.
+          if (opicBusy) throw fail(409, "평가 중입니다.");
+          const e = await store.read(b.id);
+          if (!e.speaking?.submittedAt) throw fail(409, "응시를 마친 뒤 평가할 수 있습니다.");
+          opicBusy = true;
+          try {
+            const answers = e.speaking.answers;
+            for (const [qid, a] of Object.entries(answers)) {
+              if (typeof a.transcript === "string") continue;
+              const wav = await readFile(await store.audio(e.id, "ans-" + qid));
+              if (isSilent(wav)) a.transcript = "";
+              else
+                try {
+                  log("info", `답변 전사 ${qid} (${Math.round(a.duration)}초)`);
+                  a.transcript = (await transcribe({ wav, signal: AbortSignal.timeout(150000) })).transcript;
+                  a.sttError = null;
+                } catch (err) {
+                  a.sttError = errText(err);
+                  log("error", `답변 전사 실패 ${qid}: ${a.sttError}`);
+                }
+              const fresh = await store.read(e.id);
+              fresh.speaking.answers[qid] = a;
+              await store.write(fresh);
+            }
+            const failed = Object.values(answers).filter((a) => typeof a.transcript !== "string").length;
+            if (failed)
+              throw fail(
+                502,
+                `답변 ${failed}개를 전사하지 못했습니다. Gemini Live 연결을 확인하고 다시 평가하세요.`,
+              );
+            const evaluation = parseEvaluation(
+              await codexCall({
+                e,
+                task: "OPIc 평가",
+                prompt: evaluationPrompt(e, answers),
+                signal: AbortSignal.timeout(300000),
+              }),
+              e,
+            );
+            const fresh = await store.read(e.id);
+            fresh.speaking.evaluation = { ...evaluation, at: Date.now() };
+            send(res, await store.write(fresh));
+          } catch (err) {
+            log("error", `OPIc 평가 실패: ${errText(err)}`);
+            throw err.status ? err : fail(502, err.message || "평가하지 못했습니다.");
+          } finally {
+            opicBusy = false;
+          }
+          return;
+        }
         if (path === "/api/study") {
           const next = cleanStudy({ ...(await readStudy()), ...b });
           await writeJson(studyFile, next);
@@ -1371,6 +1509,17 @@ export async function buildServer({
                               signal,
                             }),
                     }),
+                  );
+                } else if (e.exam === "opic") {
+                  // One Codex call writes the whole interview; each question becomes one narration segment.
+                  log("info", `OPIc 질문 생성 ${g.count}문항 (시도 ${g.tries})`);
+                  Object.assign(
+                    g,
+                    parseOpicGroup(
+                      await codexCall({ e, task: `생성 · ${g.id}`, prompt: opicPrompt(e), signal }),
+                      g,
+                      e,
+                    ),
                   );
                 } else if (e.exam === "jlpt") {
                   // One Codex call writes the group (with its illustrations attached), a light call solves it.

@@ -9,6 +9,8 @@ import * as review from "./ui/review.mjs";
 import * as notebook from "./ui/notebook.mjs";
 import * as settings from "./ui/settings.mjs";
 import * as print from "./ui/print.mjs";
+import * as speak from "./ui/speak.mjs";
+const speakResult = { render: speak.renderResult };
 
 const NAV = [
   ["home", "홈", "home"],
@@ -20,7 +22,7 @@ const NAV = [
 const ROUTES = [
   [/^home$/, home, "home"],
   [/^halls$/, halls, "halls"],
-  [/^create\/(toeic|jlpt|cbt)$/, halls, "halls"],
+  [/^create\/(toeic|jlpt|opic|cbt)$/, halls, "halls"],
   [/^library$/, library, "library"],
   [/^episode\/([\w-]+)$/, studio, "library"],
   [/^exam\/([\w-]+)\/([\w-]+)$/, exam, null],
@@ -28,6 +30,8 @@ const ROUTES = [
   [/^notebook$/, notebook, "notebook"],
   [/^settings$/, settings, "settings"],
   [/^print\/([\w-]+)\/(paper|omr|key)$/, print, null],
+  [/^speak\/([\w-]+)$/, speak, null],
+  [/^speak-result\/([\w-]+)$/, speakResult, "library"],
 ];
 
 const main = document.getElementById("main");
@@ -50,7 +54,7 @@ async function route() {
     // A view's cleanup failing must not block navigation.
   }
   dispose = () => {};
-  document.body.classList.toggle("focus-mode", view === exam || view === print);
+  document.body.classList.toggle("focus-mode", view === exam || view === print || view === speak);
   for (const a of document.querySelectorAll("#nav a")) a.classList.toggle("active", a.dataset.nav === nav);
   main.replaceChildren(h("div", { class: "loading" }, h("span", { class: "spinner" })));
   try {

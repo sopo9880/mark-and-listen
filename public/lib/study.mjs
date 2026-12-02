@@ -3,6 +3,24 @@
 import { EXAMS, partsOf } from "./exams.mjs";
 import { scoreAttempt } from "./scoring.mjs";
 import { jlptEstimate, jlptMondai, JLPT_LEVELS } from "./jlpt.mjs";
+import { OPIC_GRADES } from "./opic.mjs";
+
+/** OPIc: the latest estimated grade over all speaking tests (with earlier tries). */
+export function opicLevel(episodes) {
+  const evals = episodes
+    .filter((e) => e.exam === "opic")
+    .flatMap((e) => [...(e.speakingHistory ?? []), e.speaking].filter((s) => s?.evaluation))
+    .map((s) => s.evaluation)
+    .sort((a, b) => b.at - a.at);
+  if (!evals.length) return null;
+  return {
+    exam: "opic",
+    grade: evals[0].grade,
+    attempts: evals.length,
+    answered: evals.length,
+    history: evals.map((x) => x.grade),
+  };
+}
 
 const DAY = 86400000;
 /** Review intervals after each correct retry: 1, 3, 7, 14 days; passing the 14-day review masters the item. */
@@ -43,6 +61,7 @@ export function cleanStudy(input = {}) {
       out.target = Number.isInteger(t) && t >= 10 && t <= 990 ? Math.round(t / 5) * 5 : null;
     }
     if (id === "jlpt") out.level = JLPT_LEVELS.includes(g.level) ? g.level : null;
+    if (id === "opic") out.target = OPIC_GRADES.includes(g.target) ? g.target : null;
     if (id === "cbt") {
       const t = Number(g.target);
       out.target = Number.isFinite(t) && t > 0 && t <= 100 ? Math.round(t) : null;

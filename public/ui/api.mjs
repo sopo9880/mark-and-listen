@@ -1,6 +1,7 @@
 // Local API client, shared state and the background production loop.
 import { explain } from "./errors.mjs";
 let token = "";
+export const sessionToken = () => token;
 
 export async function api(path, body) {
   const response = await fetch(

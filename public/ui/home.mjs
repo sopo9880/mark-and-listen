@@ -23,7 +23,9 @@ import {
   isDue,
   answeredToday,
   currentText,
+  opicLevel,
 } from "../lib/study.mjs";
+import { OPIC_GRADES } from "../lib/opic.mjs";
 import { JLPT_LEVELS } from "../lib/jlpt.mjs";
 import { partShort } from "../lib/route.mjs";
 import { scoreBars } from "./lux-bars.mjs";
@@ -618,7 +620,7 @@ function myExams(results, episodes, notes, study, setSpace) {
     { class: "my-exams" },
     ...visibleExams().map((x) => {
       const goal = study.goals?.[x.id];
-      const lv = currentLevel(results, x.id, goal);
+      const lv = x.id === "opic" ? opicLevel(episodes) : currentLevel(results, x.id, goal);
       const due = notes.filter((n) => examOfNote.get(n.episodeId) === x.id && isDue(n)).length;
       const d = daysUntil(goal?.date);
       return h(
@@ -653,11 +655,22 @@ const goalText = (id, g) =>
         ? g.level
           ? `목표 ${g.level} 합격`
           : ""
-        : g.target
-          ? `목표 평균 ${g.target}점`
-          : "";
+        : id === "opic"
+          ? g.target
+            ? `목표 ${g.target}`
+            : ""
+          : g.target
+            ? `목표 평균 ${g.target}점`
+            : "";
 
 function levelHeadline(lv, goal) {
+  if (lv?.exam === "opic")
+    return [
+      h("strong", { text: lv.grade }),
+      h("span", {
+        text: ` 추정 등급 · 평가 ${lv.attempts}회${lv.history.length > 1 ? ` (이전 ${lv.history[1]})` : ""}`,
+      }),
+    ];
   if ((!lv || !lv.answered) && goal?.current)
     return [
       h("strong", { text: String(goal.current.total) }),
@@ -688,7 +701,7 @@ function levelHeadline(lv, goal) {
 /** One exam space: goal and D-day, current level by section, weakest types, today's tasks. */
 function levelCard(space, results, study, notes, episodes, { go, rerender }) {
   const goal = study.goals?.[space] ?? {};
-  const lv = currentLevel(results, space, goal);
+  const lv = space === "opic" ? opicLevel(episodes) : currentLevel(results, space, goal);
   const d = daysUntil(goal.date);
   const due = notes.filter((n) => isDue(n)).length;
   const today = answeredToday(
@@ -716,28 +729,45 @@ function levelCard(space, results, study, notes, episodes, { go, rerender }) {
     ),
   );
   const targetInput =
-    space === "jlpt"
+    space === "opic"
       ? h(
           "select",
           { class: "input" },
-          ...JLPT_LEVELS.map((l) => h("option", { value: l, text: `${l} 합격`, selected: l === level })),
+          ...OPIC_GRADES.map((g) =>
+            h("option", { value: g, text: g, selected: g === (goal.target ?? "IH") }),
+          ),
         )
-      : h("input", {
-          class: "input",
-          type: "number",
-          min: space === "toeic" ? "10" : "1",
-          max: space === "toeic" ? "990" : "100",
-          step: space === "toeic" ? "5" : "1",
-          value: String(goal.target ?? ""),
-          placeholder: space === "toeic" ? "예: 850" : "예: 60",
-        });
+      : space === "jlpt"
+        ? h(
+            "select",
+            { class: "input" },
+            ...JLPT_LEVELS.map((l) => h("option", { value: l, text: `${l} 합격`, selected: l === level })),
+          )
+        : h("input", {
+            class: "input",
+            type: "number",
+            min: space === "toeic" ? "10" : "1",
+            max: space === "toeic" ? "990" : "100",
+            step: space === "toeic" ? "5" : "1",
+            value: String(goal.target ?? ""),
+            placeholder: space === "toeic" ? "예: 850" : "예: 60",
+          });
   editor.append(
     h("label", { class: "field" }, h("span", { text: "시험일" }), dateInput),
     h("label", { class: "field" }, h("span", { text: "하루 학습" }), minutesInput),
     h(
       "label",
       { class: "field" },
-      h("span", { text: space === "toeic" ? "목표 점수" : space === "jlpt" ? "목표 레벨" : "목표 평균" }),
+      h("span", {
+        text:
+          space === "toeic"
+            ? "목표 점수"
+            : space === "jlpt"
+              ? "목표 레벨"
+              : space === "opic"
+                ? "목표 등급"
+                : "목표 평균",
+      }),
       targetInput,
     ),
     button(
@@ -748,6 +778,7 @@ function levelCard(space, results, study, notes, episodes, { go, rerender }) {
           [space]: { date: dateInput.value || null, minutes: Number(minutesInput.value) },
         };
         if (space === "jlpt") next[space].level = targetInput.value;
+        else if (space === "opic") next[space].target = targetInput.value;
         else next[space].target = Number(targetInput.value) || null;
         await api("study", { goals: next });
         toast("목표를 저장했어요.", "ok");
@@ -835,9 +866,12 @@ function levelCard(space, results, study, notes, episodes, { go, rerender }) {
     sections.length ? h("div", { class: "stats compact" }, ...sections) : null,
     h("p", {
       class: "muted small",
-      text: lv?.answered
-        ? `최근 ${lv.attempts}회 · ${lv.answered}문항 기준 추정치입니다. 공식 점수 환산과 다를 수 있어요.`
-        : "진단 테스트를 보면 유형별로 2~3문항씩 풀어서 바로 현재 실력을 추정합니다.",
+      text:
+        space === "opic"
+          ? "가장 최근 모의 인터뷰를 전사와 AI 평가로 추정한 등급입니다. 발음·억양은 반영이 제한돼요."
+          : lv?.answered
+            ? `최근 ${lv.attempts}회 · ${lv.answered}문항 기준 추정치입니다. 공식 점수 환산과 다를 수 있어요.`
+            : "진단 테스트를 보면 유형별로 2~3문항씩 풀어서 바로 현재 실력을 추정합니다.",
     }),
     weak.length
       ? h(

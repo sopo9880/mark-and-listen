@@ -114,7 +114,7 @@ export async function render(page, { params, go }) {
   function pipelineCard(e, p) {
     const mine = production.episodeId === id && production.running;
     const other = production.running && !mine;
-    const attempted = e.attempts.length > 0;
+    const attempted = e.attempts.length > 0 || !!e.speaking;
     const steps = [
       ["문항 생성 · 자동 검증", `${p.groupsReady} / ${p.groups}`, p.groupsReady === p.groups],
       p.hasAudio
@@ -133,7 +133,33 @@ export async function render(page, { params, go }) {
       toast(production.message, "ok");
     };
     let cta;
-    if (openAttempt)
+    if (e.exam === "opic" && p.ready)
+      cta = h(
+        "div",
+        { class: "row" },
+        e.speaking?.submittedAt
+          ? h(
+              "a",
+              { class: "btn btn-lg", href: `#/speak-result/${id}` },
+              icon("sparkle"),
+              h("span", { text: "결과 보기" }),
+            )
+          : null,
+        h(
+          "a",
+          { class: "btn btn-accent btn-lg", href: `#/speak/${id}` },
+          icon("play"),
+          h("span", {
+            text:
+              e.speaking?.startedAt && !e.speaking.submittedAt
+                ? "이어서 응시"
+                : e.speaking
+                  ? "다시 응시하기"
+                  : "응시 시작",
+          }),
+        ),
+      );
+    else if (openAttempt)
       cta = h(
         "a",
         { class: "btn btn-accent btn-lg", href: `#/exam/${id}/${openAttempt.id}` },
@@ -241,7 +267,8 @@ export async function render(page, { params, go }) {
 
   /** Downloads: the listening audio as WAV, and printable PDFs of the test book, answer sheet and key. */
   function exportCard(e, p) {
-    if (!p.groupsReady) return h("div");
+    // OPIc has no paper or answer sheet: the questions are spoken, the answers recorded.
+    if (!p.groupsReady || e.exam === "opic") return h("div");
     const audioParts = [
       ...new Set(e.groups.filter((g) => isAudioGroup(e, g) && g.status === "ready").map((g) => g.part)),
     ];

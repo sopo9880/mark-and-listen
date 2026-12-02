@@ -23,6 +23,7 @@ import {
 } from "../public/lib/attempt.mjs";
 import { scoreAttempt } from "../public/lib/scoring.mjs";
 import { cleanFocus, isDay } from "../public/lib/route.mjs";
+import { cleanSurvey, opicPlan } from "../public/lib/opic.mjs";
 
 import { levelWav } from "./audio-level.mjs";
 
@@ -97,6 +98,13 @@ export class EpisodeStore {
     if (exam === "cbt") {
       cfg = cbtConfig(config);
       groups = cbtBlueprint(cfg);
+    } else if (exam === "opic") {
+      const level = Number(config?.level);
+      if (!Number.isInteger(level) || level < 1 || level > 6) throw Error("난이도(1–6)를 고르세요.");
+      const survey = cleanSurvey(config?.survey);
+      const plan = opicPlan(survey, level);
+      cfg = { level, survey, plan };
+      groups = [{ id: "o-1", part: 1, count: plan.length, documents: 0, status: "pending" }];
     } else if (exam === "jlpt") {
       const level = config?.level;
       if (!EXAMS.jlpt.levels.includes(level)) throw Error("JLPT 레벨(N1–N5)을 선택하세요.");
@@ -110,7 +118,7 @@ export class EpisodeStore {
       if (fixed === true && groups.some((g) => g.part > 4)) throw Error("고정 대본 검증은 LC만 지원합니다.");
     }
     // A daily set from the learning route carries its generation focus and its day.
-    if (exam !== "cbt") {
+    if (exam === "toeic" || exam === "jlpt") {
       const focus = cleanFocus(config?.focus);
       if (focus) cfg.focus = focus;
       if (isDay(config?.daily)) cfg.daily = config.daily;

@@ -42,6 +42,17 @@ export const EXAMS = {
     sections: jlptSections("N3"),
     parts: null,
   },
+  opic: {
+    id: "opic",
+    name: "OPIc",
+    hall: "OPIc관",
+    tagline: "영어 말하기 · 인터뷰형",
+    description:
+      "서베이와 난이도로 맞춤 질문을 만들고, 면접관 음성으로 묻고 내 답을 녹음합니다. 끝나면 전사와 추정 등급·피드백을 받습니다.",
+    language: "en",
+    sections: { S: { label: "Speaking", fullSeconds: 40 * 60, fullCount: 15, audio: true } },
+    parts: { 1: { section: "S", count: 15, unit: 1, choices: 0, label: "Speaking" } },
+  },
   cbt: {
     id: "cbt",
     name: "객관식 CBT",
@@ -325,6 +336,17 @@ export const isFullListening = (e) => {
  */
 export function audioTimeline(e) {
   if (e.exam === "jlpt") return jlptTimeline(e);
+  if (e.exam === "opic") {
+    // Each question is played on its own in the speaking test; the timeline only lists them in order.
+    let at = 0;
+    return e.groups.flatMap((g) =>
+      (g.segments ?? []).map((s) => {
+        const item = { ...s, kind: "segment", groupId: g.id, start: at, end: at + (s.duration ?? 0) };
+        at = item.end + 1;
+        return item;
+      }),
+    );
+  }
   const clips = e.directions?.clips ?? null;
   // Part directions play in every TOEIC listening episode; the section intro/end, number cues and page turns only
   // fit the full 100-question layout.

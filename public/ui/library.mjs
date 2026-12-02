@@ -12,7 +12,7 @@ export async function render(page) {
       const stage = progressOf(e).stage;
       if (filter === "ready") return stage === "ready";
       if (filter === "draft") return stage !== "ready";
-      if (filter === "toeic" || filter === "cbt") return e.exam === filter;
+      if (["toeic", "jlpt", "opic", "cbt"].includes(filter)) return e.exam === filter;
       return true;
     });
     list.replaceChildren(

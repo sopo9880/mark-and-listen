@@ -11,12 +11,14 @@ import {
   jlptBlueprint,
 } from "../lib/exams.mjs";
 import { JLPT_LEVELS, jlptMondai, jlptSections } from "../lib/jlpt.mjs";
+import { OPIC_SURVEY, OPIC_LEVELS, cleanSurvey } from "../lib/opic.mjs";
 import { fmtMinutes } from "./dom.mjs";
 
 export async function render(page, { params, go }) {
   const which = params[0];
   if (which === "toeic") return toeicForm(page, go);
   if (which === "jlpt") return jlptForm(page, go);
+  if (which === "opic") return opicForm(page, go);
   if (which === "cbt" && (!EXAMS.cbt.hidden || state.testMode)) return cbtForm(page, go);
   page.append(
     h(
@@ -47,23 +49,29 @@ export async function render(page, { params, go }) {
           h(
             "ul",
             { class: "hall-points" },
-            ...(x.id === "jlpt"
+            ...(x.id === "opic"
               ? [
-                  "N1–N5 실제 問題 구성 · 영역별 시간",
-                  "청해 Live 낭독 · 그림 선택지 200장 내장",
-                  "후리가나 · 영역별 추정 점수와 기준점",
+                  "서베이·난이도 맞춤 12~15문항 · 40분",
+                  "면접관 음성 질문 · 내 답변 녹음",
+                  "전사 · 추정 등급 · 문항별 피드백",
                 ]
-              : x.id === "toeic"
+              : x.id === "jlpt"
                 ? [
-                    "LC 45분 → RC 75분 실전 타이머",
-                    "Gemini / GPT Live 낭독 + 전사 자동 대조",
-                    "실전 OMR 마킹 · 파트별 정답률",
+                    "N1–N5 실제 問題 구성 · 영역별 시간",
+                    "청해 Live 낭독 · 그림 선택지 200장 내장",
+                    "후리가나 · 영역별 추정 점수와 기준점",
                   ]
-                : [
-                    "기사 필기 프리셋 · 과목 직접 구성",
-                    "과목별 40점 과락 · 평균 60점 판정",
-                    "4지·5지선다 · 한국어 해설",
-                  ]
+                : x.id === "toeic"
+                  ? [
+                      "LC 45분 → RC 75분 실전 타이머",
+                      "Gemini / GPT Live 낭독 + 전사 자동 대조",
+                      "실전 OMR 마킹 · 파트별 정답률",
+                    ]
+                  : [
+                      "기사 필기 프리셋 · 과목 직접 구성",
+                      "과목별 40점 과락 · 평균 60점 판정",
+                      "4지·5지선다 · 한국어 해설",
+                    ]
             ).map((t) => h("li", {}, icon("check", 15), t)),
           ),
           h("span", { class: "btn btn-primary" }, h("span", { text: "입장하기" }), icon("arrow", 16)),
@@ -434,6 +442,130 @@ function jlptForm(page, go) {
     ),
   );
   apply();
+}
+
+function opicForm(page, go) {
+  let level = 4;
+  const picked = new Set(["work-none", "student-no", "home-alone"]);
+  const title = h("input", {
+    class: "input",
+    type: "text",
+    maxLength: 100,
+    value: `OPIc 모의 인터뷰 ${new Date().getMonth() + 1}월 ${new Date().getDate()}일`,
+  });
+  const levelArea = h("div", { class: "level-pick" });
+  const surveyArea = h("div", { class: "survey" });
+  const summary = h("div", { class: "summary" });
+
+  const drawLevels = () =>
+    levelArea.replaceChildren(
+      ...OPIC_LEVELS.map(([n, text]) =>
+        h(
+          "button",
+          {
+            type: "button",
+            class: ["level-option", n === level && "active"],
+            onclick: () => ((level = n), drawLevels(), refresh()),
+          },
+          h("strong", { text: String(n) }),
+          h("span", { text }),
+        ),
+      ),
+    );
+  const drawSurvey = () =>
+    surveyArea.replaceChildren(
+      ...OPIC_SURVEY.map((g) =>
+        h(
+          "div",
+          { class: "survey-group" },
+          h(
+            "h4",
+            {},
+            g.ko,
+            h("small", { class: "muted", text: g.single ? " · 하나 선택" : " · 여러 개 선택" }),
+          ),
+          h(
+            "div",
+            { class: "chip-pick" },
+            ...g.items.map(([id, ko]) =>
+              h("button", {
+                type: "button",
+                class: ["pick", picked.has(id) && "active"],
+                text: ko,
+                onclick: () => {
+                  if (g.single) for (const [other] of g.items) picked.delete(other);
+                  if (!g.single && picked.has(id)) picked.delete(id);
+                  else picked.add(id);
+                  drawSurvey();
+                  refresh();
+                },
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+  const refresh = () => {
+    let error = "";
+    try {
+      cleanSurvey([...picked]);
+    } catch (e) {
+      error = e.message;
+    }
+    const multi = [...picked].filter(
+      (id) => !OPIC_SURVEY.find((g) => g.items.some(([x]) => x === id)).single,
+    ).length;
+    const count = level <= 2 ? 12 : 15;
+    summary.replaceChildren(
+      h("h3", { text: "회차 요약" }),
+      line("난이도", `${level}단계`),
+      line("문항", `${count}문항 · 40분`),
+      line("서베이 선택", `${multi} / 12개 이상`),
+      line("AI 요청", "질문 생성 1회 · 응시 후 평가 1회"),
+      line("Live", `질문 낭독 ${count}개 · 답변 전사 최대 ${count}개`),
+      error ? h("p", { class: "error-text", text: error }) : null,
+      h("p", {
+        class: "muted small",
+        text: "연습용 창작 질문이며 공식 OPIc과 무관합니다. 등급은 전사와 AI 평가로 낸 추정치예요. 응시하려면 마이크가 필요해요.",
+      }),
+      button(
+        "회차 만들기",
+        async () => {
+          const created = await api("episodes", {
+            exam: "opic",
+            title: title.value,
+            config: { level, survey: [...picked] },
+          });
+          toast("회차를 만들었어요. 질문 생성과 낭독을 시작합니다.", "ok");
+          go("episode/" + created.id);
+          production.start(created.id).catch((err) => toastError(err));
+        },
+        { kind: "primary", iconName: "plus", disabled: !!error },
+      ),
+    );
+  };
+
+  page.append(
+    header(
+      "OPIc관",
+      "실제 시험처럼 서베이로 주제를, 난이도로 질문 수준을 정합니다. 서베이에서 고른 주제와 돌발 주제로 질문이 나와요.",
+    ),
+    h(
+      "div",
+      { class: "form-layout" },
+      h(
+        "div",
+        { class: "stack" },
+        card({}, field("회차 이름", title)),
+        card({}, h("h3", { text: "1. Background Survey" }), surveyArea),
+        card({}, h("h3", { text: "2. Self Assessment · 난이도" }), levelArea),
+      ),
+      h("aside", { class: "card sticky" }, summary),
+    ),
+  );
+  drawLevels();
+  drawSurvey();
+  refresh();
 }
 
 function cbtForm(page, go) {
