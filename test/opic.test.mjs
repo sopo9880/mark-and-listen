@@ -243,3 +243,33 @@ test("server: start, record, submit, transcribe and rate an OPIc interview", asy
   assert.equal(again.data.speakingHistory[0].evaluation.grade, "IM2");
   assert.equal(opicLevel([again.data]).grade, "IM2");
 });
+
+test("transcription reads binary (Blob) frames and falls back to automatic activity detection", async () => {
+  const sockets = [];
+  const promise = transcribeWithGeminiLive({
+    model: "gemini-mock-live",
+    apiKey: "KEY",
+    wav: tone(1),
+    quietMs: 20,
+    webSocketFactory: () => {
+      const s = new FakeSocket();
+      sockets.push(s);
+      queueMicrotask(() => s.dispatchEvent(new Event("open")));
+      return s;
+    },
+  });
+  const blob = (v) => new MessageEvent("message", { data: new Blob([JSON.stringify(v)]) });
+  await new Promise((r) => setTimeout(r, 5));
+  // The first (manual-activity) session is rejected; the second uses automatic detection.
+  sockets[0].dispatchEvent(blob({ error: { code: 400, message: "bad" } }));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(sockets.length, 2);
+  assert.equal(sockets[0].binaryType, "arraybuffer");
+  assert.equal(sockets[1].sent[0].setup.realtimeInputConfig, undefined);
+  sockets[1].dispatchEvent(blob({ setupComplete: {} }));
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(sockets[1].sent.at(-1), { realtimeInput: { audioStreamEnd: true } });
+  sockets[1].dispatchEvent(blob({ serverContent: { inputTranscription: { text: "Hello there." } } }));
+  sockets[1].dispatchEvent(blob({ serverContent: { turnComplete: true } }));
+  assert.equal((await promise).transcript, "Hello there.");
+});

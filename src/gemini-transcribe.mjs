@@ -11,7 +11,28 @@ export function pcmOfWav(wav) {
   return { rate: wav.readUInt32LE(24), pcm: wav.subarray(44) };
 }
 
-export async function transcribeWithGeminiLive({
+/**
+ * Tries a manual activity first (one turn for the whole answer); if that fails or hears nothing, falls back to
+ * the model's own voice-activity detection with audioStreamEnd, as some Live models accept only that.
+ */
+export async function transcribeWithGeminiLive(args) {
+  let first;
+  try {
+    const r = await transcribeOnce({ ...args, mode: "manual" });
+    if (r.transcript) return r;
+  } catch (err) {
+    first = err;
+    if (err?.code === "GEMINI_LIVE_RATE_LIMIT" || args.signal?.aborted) throw err;
+  }
+  try {
+    return await transcribeOnce({ ...args, mode: "auto" });
+  } catch (err) {
+    throw first ? new Error(`${err.message} (첫 시도: ${first.message})`) : err;
+  }
+}
+
+async function transcribeOnce({
+  mode = "manual",
   model,
   apiKey,
   wav,
@@ -33,6 +54,8 @@ export async function transcribeWithGeminiLive({
     let socket;
     try {
       socket = webSocketFactory(LIVE_URL, key);
+      // Node's WebSocket delivers binary frames as Blob unless told otherwise; Live sends JSON as binary frames.
+      socket.binaryType = "arraybuffer";
     } catch {
       reject(new Error("Could not connect to Gemini Live."));
       return;
@@ -71,7 +94,7 @@ export async function transcribeWithGeminiLive({
           JSON.stringify({
             setup: {
               model: `models/${modelId}`,
-              generationConfig: { responseModalities: ["AUDIO"], maxOutputTokens: 64 },
+              generationConfig: { responseModalities: ["AUDIO"] },
               systemInstruction: {
                 parts: [
                   {
@@ -80,7 +103,9 @@ export async function transcribeWithGeminiLive({
                 ],
               },
               inputAudioTranscription: {},
-              realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
+              ...(mode === "manual"
+                ? { realtimeInputConfig: { automaticActivityDetection: { disabled: true } } }
+                : {}),
             },
           }),
         );
@@ -88,17 +113,23 @@ export async function transcribeWithGeminiLive({
       { once: true },
     );
 
-    socket.addEventListener("message", (event) => {
+    socket.addEventListener("message", async (event) => {
       if (done) return;
       let m;
       try {
-        m = JSON.parse(
-          typeof event.data === "string" ? event.data : Buffer.from(event.data).toString("utf8"),
-        );
+        const data = event.data;
+        const raw =
+          typeof data === "string"
+            ? data
+            : typeof data?.text === "function"
+              ? await data.text()
+              : Buffer.from(data).toString("utf8");
+        m = JSON.parse(raw);
       } catch {
         finish(new Error("Gemini Live returned an unreadable message."));
         return;
       }
+      if (done) return;
       if (m.error) {
         const code = m.error.code;
         if (code === 429 || m.error.status === "RESOURCE_EXHAUSTED") finish(rateLimitError());
@@ -108,7 +139,7 @@ export async function transcribeWithGeminiLive({
       if (m.setupComplete && !sent) {
         sent = true;
         try {
-          socket.send(JSON.stringify({ realtimeInput: { activityStart: {} } }));
+          if (mode === "manual") socket.send(JSON.stringify({ realtimeInput: { activityStart: {} } }));
           for (let i = 0; i < pcm.length; i += CHUNK_BYTES)
             socket.send(
               JSON.stringify({
@@ -120,7 +151,11 @@ export async function transcribeWithGeminiLive({
                 },
               }),
             );
-          socket.send(JSON.stringify({ realtimeInput: { activityEnd: {} } }));
+          socket.send(
+            JSON.stringify({
+              realtimeInput: mode === "manual" ? { activityEnd: {} } : { audioStreamEnd: true },
+            }),
+          );
         } catch {
           finish(new Error("Gemini Live could not receive the recording."));
         }

@@ -567,7 +567,9 @@ export async function renderResult(page, { params }) {
         ? h("p", { class: "transcript", lang: "en", text: a.transcript })
         : a && a.transcript === ""
           ? h("p", { class: "muted small", text: "말소리가 거의 녹음되지 않았어요." })
-          : null,
+          : a?.sttError
+            ? h("p", { class: "error-text small", text: `전사 실패: ${a.sttError}` })
+            : null,
       fb
         ? h(
             "div",

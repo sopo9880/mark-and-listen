@@ -15,4 +15,5 @@ src-tauri/target/
 
 !assets/part1-photos/*.jpg
 !assets/jlpt-images/*.jpg
+!public/img/interviewer/*.jpg
 __pycache__/

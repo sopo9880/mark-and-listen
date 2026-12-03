@@ -23,9 +23,10 @@ async function walk(path) {
     if (item.isDirectory()) await walk(name);
     else {
       const bundledPhoto = /[\\/]assets[\\/](?:part1-photos|jlpt-images)[\\/][0-9a-f]{16}\.jpg$/.test(name);
+      const interviewer = /[\\/]public[\\/]img[\\/]interviewer[\\/][a-z-]+\.jpg$/.test(name);
       const bundledDirection = /[\\/]assets[\\/]directions[\\/][a-z0-9-]+\.wav$/.test(name);
       if (
-        (/\.(mp3|wav|ogg|jpe?g)$/i.test(name) && !bundledPhoto && !bundledDirection) ||
+        (/\.(mp3|wav|ogg|jpe?g)$/i.test(name) && !bundledPhoto && !bundledDirection && !interviewer) ||
         /electron|codex\.exe/i.test(name)
       )
         throw Error("Forbidden bundled payload: " + name);
