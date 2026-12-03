@@ -225,6 +225,7 @@ test("server: start, record, submit, transcribe and rate an OPIc interview", asy
   assert.equal((await post("opic/start", { id: e.id })).status, 200);
   assert.equal((await answer(e.id, qs[0].id, Buffer.from("nope"))).status, 400);
   assert.equal((await answer(e.id, qs[0].id, tone(3))).status, 200);
+  assert.equal((await answer(e.id, qs[0].id, tone(4))).status, 409, "an answer is never replaced");
   assert.equal((await answer(e.id, qs[1].id, tone(2, 10))).status, 200, "a silent answer is still saved");
   assert.equal((await post("opic/evaluate", { id: e.id })).status, 409, "submit first");
   await post("opic/submit", { id: e.id });
@@ -238,10 +239,18 @@ test("server: start, record, submit, transcribe and rate an OPIc interview", asy
   assert.match(rated, /Q3 .*\nAnswer \(0 s\): \(no answer recorded\)/);
   const audio = await fetch(base + sp.answers[qs[0].id].audio);
   assert.equal(audio.status, 200);
-  // A new try keeps the earlier result.
+  // A new try keeps the earlier result and recordings.
+  const firstAudio = sp.answers[qs[0].id].audio;
+  const firstBytes = Buffer.from(await (await fetch(base + firstAudio)).arrayBuffer());
   const again = await post("opic/start", { id: e.id });
   assert.equal(again.data.speakingHistory[0].evaluation.grade, "IM2");
   assert.equal(opicLevel([again.data]).grade, "IM2");
+  assert.equal(again.data.speaking.try, 2);
+  assert.equal((await answer(e.id, qs[0].id, tone(6))).status, 200);
+  const now = (await (await fetch(`${base}/api/library`)).json()).episodes.find((x) => x.id === e.id);
+  assert.notEqual(now.speaking.answers[qs[0].id].audio, firstAudio);
+  const kept = Buffer.from(await (await fetch(base + firstAudio)).arrayBuffer());
+  assert.ok(kept.equals(firstBytes), "the first try's recording is unchanged");
 });
 
 test("transcription reads binary (Blob) frames and falls back to automatic activity detection", async () => {

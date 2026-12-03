@@ -541,7 +541,16 @@ export async function renderResult(page, { params }) {
           )
         : card(
             {},
-            button("평가하기", () => void evaluate(), { kind: "primary", iconName: "sparkle" }),
+            h("h3", { text: "AI 피드백 받기" }),
+            h("p", {
+              class: "muted small",
+              text: "누르면 녹음한 답변을 Gemini Live로 보내 글로 옮기고, 그 글과 질문을 Codex로 보내 추정 등급과 피드백을 받아요. 누르기 전에는 아무 데도 보내지 않아요.",
+            }),
+            h(
+              "div",
+              { class: "row" },
+              button("AI 피드백 받기", () => void evaluate(), { kind: "primary", iconName: "sparkle" }),
+            ),
           ),
     );
     list.replaceChildren(...qs.map(item));
@@ -588,6 +597,39 @@ export async function renderResult(page, { params }) {
     );
   };
   const list = h("div", { class: "stack" });
+  // Earlier tries keep their own recordings and results.
+  const history = () => {
+    const past = e.speakingHistory ?? [];
+    if (!past.length) return null;
+    return card(
+      {},
+      h("h3", { text: `이전 응시 ${past.length}회` }),
+      ...past
+        .map((sp, i) =>
+          h(
+            "details",
+            {},
+            h("summary", {
+              text: `${i + 1}회차 · ${new Date(sp.startedAt).toLocaleString("ko-KR")} · ${sp.evaluation ? "추정 " + sp.evaluation.grade : "AI 피드백 없음"}`,
+            }),
+            ...qs.map((q) => {
+              const a = sp.answers?.[q.id];
+              return h(
+                "div",
+                { class: "stack" },
+                h("small", {
+                  class: "muted",
+                  text: `Q${q.no} · ${a ? Math.round(a.duration) + "초" : "답변 없음"}`,
+                }),
+                a ? h("audio", { controls: true, preload: "none", src: a.audio }) : null,
+                a?.transcript ? h("p", { class: "transcript", lang: "en", text: a.transcript }) : null,
+              );
+            }),
+          ),
+        )
+        .reverse(),
+    );
+  };
   page.append(
     h(
       "div",
@@ -606,7 +648,7 @@ export async function renderResult(page, { params }) {
     ),
     evalArea,
     list,
+    history(),
   );
   draw();
-  if (!sp.evaluation) void evaluate();
 }

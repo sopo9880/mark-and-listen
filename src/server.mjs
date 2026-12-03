@@ -714,13 +714,18 @@ export async function buildServer({
         if (!e.speaking?.startedAt || e.speaking.submittedAt) throw fail(409, "진행 중인 응시가 없습니다.");
         if (!questionsOf(e).some((q) => q.id === qid) || !/^[a-z0-9-]{1,40}$/.test(qid))
           throw fail(404, "문항 없음");
-        const sid = "ans-" + qid;
+        // One answer per question and try, as in the real test; every try keeps its own files.
+        if (e.speaking.answers[qid]) throw fail(409, "이미 답한 문항입니다.");
+        const sid = `ans-t${e.speaking.try ?? 1}-${qid}`;
         const dest = await store.audio(e.id, sid);
         await mkdir(dirname(dest), { recursive: true });
-        await writeFile(dest + ".tmp", wav);
-        await rename(dest + ".tmp", dest);
+        // "wx": never replace a saved recording.
+        await writeFile(dest, wav, { flag: "wx" }).catch((err) => {
+          throw err.code === "EEXIST" ? fail(409, "이미 저장된 답변입니다.") : err;
+        });
         const fresh = await store.read(id);
         fresh.speaking.answers[qid] = {
+          file: sid,
           duration: (wav.length - 44) / (rate * 2),
           at: Date.now(),
           audio: `/api/media/${e.id}/${sid}`,
@@ -1174,7 +1179,7 @@ export async function buildServer({
           }
           // A new try keeps the earlier result in the history.
           if (e.speaking?.submittedAt) (e.speakingHistory ??= []).push(e.speaking);
-          e.speaking = { startedAt: Date.now(), answers: {} };
+          e.speaking = { startedAt: Date.now(), answers: {}, try: (e.speakingHistory?.length ?? 0) + 1 };
           send(res, await store.write(e));
           return;
         }
@@ -1195,7 +1200,7 @@ export async function buildServer({
             const answers = e.speaking.answers;
             for (const [qid, a] of Object.entries(answers)) {
               if (typeof a.transcript === "string") continue;
-              const wav = await readFile(await store.audio(e.id, "ans-" + qid));
+              const wav = await readFile(await store.audio(e.id, a.file ?? "ans-" + qid));
               if (isSilent(wav)) a.transcript = "";
               else
                 try {
