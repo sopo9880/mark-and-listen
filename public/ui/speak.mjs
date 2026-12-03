@@ -15,7 +15,8 @@ export const INTERVIEWER_NAME = "Ellie";
  */
 class Interviewer {
   constructor() {
-    const frames = ["idle", "blink", "talk", "talk-wide", "listen"];
+    const faces = ["idle", "talk", "talk-wide", "listen"];
+    const frames = faces.flatMap((f) => [f, f + "-blink"]);
     this.imgs = Object.fromEntries(
       frames.map((f) => [
         f,
@@ -29,21 +30,36 @@ class Interviewer {
       h("small", { text: `Interviewer · ${INTERVIEWER_NAME}` }),
     );
     this.mode = "idle";
-    this.show("idle");
-    this.blinkTimer = setTimeout(() => this.blink(), 2500);
+    this.face = "idle";
+    this.closed = false;
+    this.paint();
+    this.blinkTimer = setTimeout(() => this.blink(), 1500 + Math.random() * 2000);
   }
-  show(frame) {
+  /** The face (mouth/expression) and whether the eyes are closed decide the frame. */
+  show(face) {
+    this.face = face;
+    this.paint();
+  }
+  paint() {
+    const frame = this.face + (this.closed ? "-blink" : "");
     if (this.frame === frame) return;
     this.frame = frame;
     for (const [k, img] of Object.entries(this.imgs)) img.classList.toggle("on", k === frame);
   }
+  /** Natural blinks: 100–160 ms, every 2–6.5 s, now and then a double blink; also while talking. */
   blink() {
-    if (this.mode !== "talking") {
-      const back = this.mode === "listening" ? "listen" : "idle";
-      this.show("blink");
-      setTimeout(() => this.mode !== "talking" && this.show(back), 140);
-    }
-    this.blinkTimer = setTimeout(() => this.blink(), 2500 + Math.random() * 3500);
+    const close = (ms, then) => {
+      this.closed = true;
+      this.paint();
+      setTimeout(() => {
+        this.closed = false;
+        this.paint();
+        then?.();
+      }, ms);
+    };
+    const ms = 100 + Math.random() * 60;
+    close(ms, Math.random() < 0.18 ? () => setTimeout(() => close(90 + Math.random() * 40), 160) : null);
+    this.blinkTimer = setTimeout(() => this.blink(), 2000 + Math.random() * 4500);
   }
   /** Mouth follows the loudness of the playing question. */
   talk(audio) {
@@ -71,7 +87,7 @@ class Interviewer {
       // No analyser: alternate the mouth frames while the audio plays.
       const step = () => {
         if (this.mode !== "talking") return;
-        this.show(this.frame === "talk" ? "talk-wide" : this.frame === "talk-wide" ? "idle" : "talk");
+        this.show(this.face === "talk" ? "talk-wide" : this.face === "talk-wide" ? "idle" : "talk");
         setTimeout(step, 160);
       };
       step();

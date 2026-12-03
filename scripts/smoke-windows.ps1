@@ -20,7 +20,7 @@ if ($directions.Count -ne 39) { throw "Expected 39 bundled direction clips, foun
 $jlptImages = @(Get-ChildItem -LiteralPath (Join-Path $target 'app/assets/jlpt-images') -Filter *.jpg -File)
 if ($jlptImages.Count -ne 200) { throw "Expected 200 bundled JLPT illustrations, found $($jlptImages.Count)" }
 $faces = @(Get-ChildItem -LiteralPath (Join-Path $target 'app/public/img/interviewer') -Filter *.jpg -File)
-if ($faces.Count -ne 5) { throw "Expected 5 interviewer images, found $($faces.Count)" }
+if ($faces.Count -ne 8) { throw "Expected 8 interviewer images, found $($faces.Count)" }
 if ($unexpected) { throw 'Unexpected bundled runtime or sample audio' }
 $runtime = Join-Path $target 'runtime/node.exe'
 & $runtime --check (Join-Path $target 'app/src/main.mjs')
